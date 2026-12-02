@@ -4,6 +4,7 @@ import { formatAgo } from "../../core/pr.ts";
 import { STATUS_LABEL } from "../../core/status.ts";
 import { matchesQuery } from "../../core/tickets.ts";
 import type { PrView, Ticket } from "../../core/types.ts";
+import { isBlockedState, type TicketState } from "../../core/queue.ts";
 import { PrDetails, prTone } from "./PrDetails.tsx";
 import { ChecksBadge, Ext, hhmm, PrLabels, ReviewBadge, ReviewDetail } from "./ui.tsx";
 
@@ -28,7 +29,20 @@ function animateLayout(update: () => void): Promise<void> {
   return doc.startViewTransition(() => flushSync(update)).finished.catch(() => {});
 }
 
-export function PrTabs({ prs, typicalMs, now }: { prs: PrView[]; typicalMs: number | null; now: number }) {
+const NO_STATES: Record<string, TicketState> = {};
+
+export function PrTabs({
+  prs,
+  typicalMs,
+  now,
+  ticketStates = NO_STATES,
+}: {
+  prs: PrView[];
+  typicalMs: number | null;
+  now: number;
+  /** Linear state of open PRs' tickets, from the queue poll. */
+  ticketStates?: Record<string, TicketState>;
+}) {
   const [tab, setTab] = useState<PrTab>(() => {
     try {
       return localStorage.getItem(TAB_KEY) === "done" ? "done" : "open";
@@ -154,6 +168,7 @@ export function PrTabs({ prs, typicalMs, now }: { prs: PrView[]; typicalMs: numb
               onToggle={() => toggle(pr.number)}
               typicalMs={typicalMs}
               now={now}
+              ticketStates={ticketStates}
             />
           ))}
         </ul>
@@ -168,12 +183,14 @@ function PrCard({
   onToggle,
   typicalMs,
   now,
+  ticketStates,
 }: {
   pr: PrView;
   expanded: boolean;
   onToggle: () => void;
   typicalMs: number | null;
   now: number;
+  ticketStates: Record<string, TicketState>;
 }) {
   return (
     <li
@@ -196,7 +213,7 @@ function PrCard({
         <span className={`pill ${pr.status}`}>{STATUS_LABEL[pr.status]}</span>
         {pr.isDraft && pr.state === "open" && <span className="pill draft">Draft</span>}
         {pr.author === "claude" && <span className="pill bot">claude[bot]</span>}
-        <TicketChips tickets={pr.tickets} />
+        <TicketChips tickets={pr.tickets} states={ticketStates} />
         <span className="pr-num muted">#{pr.number}</span>
         {expanded && (
           <button
@@ -248,8 +265,11 @@ function PrCard({
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-/** The Linear ticket(s) as links, or a red "No ticket" when nothing is attached. */
-function TicketChips({ tickets }: { tickets: Ticket[] }) {
+/**
+ * The Linear ticket(s) as links, or a red "No ticket" when nothing is attached.
+ * Each shows its Linear status once the queue poll knows it; Blocked is red.
+ */
+function TicketChips({ tickets, states }: { tickets: Ticket[]; states: Record<string, TicketState> }) {
   if (tickets.length === 0) {
     return (
       <span className="ticket none" title="No Linear ticket attached to this PR">
@@ -260,12 +280,26 @@ function TicketChips({ tickets }: { tickets: Ticket[] }) {
   return (
     <>
       {tickets.map((t) => (
-        <Ext key={t.id} className="ticket" href={t.url}>
-          <LinearIcon />
-          <span title={t.title ?? undefined}>{t.id}</span>
-        </Ext>
+        <TicketChip key={t.id} ticket={t} state={states[t.id]} />
       ))}
     </>
+  );
+}
+
+function TicketChip({ ticket, state }: { ticket: Ticket; state: TicketState | undefined }) {
+  const blocked = !!state && isBlockedState(state);
+  const tip = [ticket.title, state && `Linear: ${state.name}`, blocked && "Blocked: it's waiting on you"].filter(Boolean).join("\n");
+  return (
+    <Ext className={`ticket${blocked ? " blocked" : ""}`} href={ticket.url}>
+      <LinearIcon />
+      <span title={tip || undefined}>{ticket.id}</span>
+      {state && (
+        <span className="ticket-state" title={tip}>
+          <span className="ticket-dot" style={{ background: state.color }} aria-hidden />
+          {state.name}
+        </span>
+      )}
+    </Ext>
   );
 }
 

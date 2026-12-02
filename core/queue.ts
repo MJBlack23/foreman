@@ -97,6 +97,13 @@ export interface BlockedTicket {
   hasPr: boolean;
 }
 
+/** A Linear workflow state, as shown on a PR's ticket chip. */
+export interface TicketState {
+  name: string;
+  type: string;
+  color: string;
+}
+
 export interface QueueState {
   configured: boolean;
   items: QueueItem[];
@@ -104,6 +111,8 @@ export interface QueueState {
   withPr: number;
   /** Tickets assigned to me in a Blocked state, PR or not: they're waiting on me. */
   blocked: BlockedTicket[];
+  /** Linear state of each open PR's ticket, by ID. */
+  ticketStates: Record<string, TicketState>;
   polledAt: string | null;
   nextPollAt: string | null;
   polling: boolean;

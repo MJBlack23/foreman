@@ -269,6 +269,10 @@ kbd.search-meta { font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; bor
 .pill.bot { background: var(--claude-bg); color: var(--claude); }
 .ticket { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; white-space: nowrap; flex-shrink: 0; background: var(--accent-bg); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); font-variant-numeric: tabular-nums; }
 a.ticket:hover { text-decoration: none; background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.ticket .ticket-state { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; padding-left: 6px; margin-left: 2px; border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent); }
+.ticket .ticket-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.ticket.blocked { background: var(--red-bg); color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
+a.ticket.blocked:hover { background: color-mix(in srgb, var(--red) 18%, var(--surface)); }
 .ticket.none { background: var(--red-bg); color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
 .pill.waiting, .pill.building { background: var(--blue-bg); color: var(--blue); }
 .pill.failing, .pill.failed, .pill.ev-failed { background: var(--red-bg); color: var(--red); }

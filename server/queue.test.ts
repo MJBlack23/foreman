@@ -20,7 +20,7 @@ const issueNode = (id: string, team: string, labels: string[] = [], state = { na
 });
 
 /** A stand-in Linear GraphQL endpoint that records what it was asked. */
-function fakeLinear(opts: { nodes: unknown[]; mutationError?: string }) {
+function fakeLinear(opts: { nodes: unknown[]; mutationError?: string; tickets?: Record<string, { name: string; type: string; color: string }> }) {
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
   const fakeFetch = (async (_url: string, init: RequestInit) => {
     const { query, variables } = JSON.parse(String(init.body));
@@ -38,6 +38,15 @@ function fakeLinear(opts: { nodes: unknown[]; mutationError?: string }) {
           },
         },
       });
+    }
+    if (query.includes("issue(id:")) {
+      // Aliased lookups: unknown tickets come back null with an error, like Linear.
+      const data: Record<string, unknown> = {};
+      for (const m of query.matchAll(/(t\d+): issue\(id: "([^"]+)"\)/g)) {
+        const st = opts.tickets?.[m[2]];
+        data[m[1]] = st ? { identifier: m[2], state: st } : null;
+      }
+      return json({ data, errors: [{ message: "Entity not found" }] });
     }
     if (query.includes("viewer")) return json({ data: { viewer: { id: "user-me", name: "Matt Black", displayName: "matt" } } });
     if (query.includes("issueUpdate")) {
@@ -220,5 +229,34 @@ describe("branch lookup focus gating", () => {
     active = true;
     await w.refreshBranches();
     expect(lookups).toBe(1);
+  });
+});
+
+describe("PR ticket states", () => {
+  const pr = (number: number, tickets: string[], state: "open" | "closed" = "open") =>
+    ({ number, state, tickets: tickets.map((id) => ({ id, title: null, url: `https://linear.app/x/issue/${id}` })), ticketHints: [] }) as never;
+
+  it("gives every open PR's ticket its Linear state, looking up the ones the queue doesn't have", async () => {
+    const linear = fakeLinear({
+      nodes: [issueNode("PLAT-1", "PLAT", [], { name: "Blocked", type: "started", color: "#f00" })],
+      tickets: { "GRO-9": { name: "In Review", type: "started", color: "#0af" } },
+    });
+    const w = new QueueWatcher({
+      apiKey: "lin_api_secret",
+      prs: () => [pr(1, ["PLAT-1"]), pr(2, ["GRO-9", "GRO-404"]), pr(3, ["GRO-7"], "closed")],
+      branchesMatching: async () => new Map(),
+      fetch: linear.fetch,
+    });
+    await w.poll();
+    w.stop();
+    expect(w.state().ticketStates).toEqual({
+      "PLAT-1": { name: "Blocked", type: "started", color: "#f00" },
+      "GRO-9": { name: "In Review", type: "started", color: "#0af" },
+    });
+    const lookup = linear.calls.find((c) => c.query.includes("issue(id:"))!;
+    expect(lookup.query).toContain('"GRO-9"');
+    expect(lookup.query).toContain('"GRO-404"');
+    expect(lookup.query).not.toContain('"PLAT-1"');
+    expect(lookup.query).not.toContain('"GRO-7"');
   });
 });

@@ -11,6 +11,7 @@ import {
   QUEUE_EVERY_MS,
   NIGHT_SHIFT_LABEL,
   type QueueState,
+  type TicketState,
 } from "../core/queue.ts";
 import type { PlannedNotification } from "../core/seen.ts";
 import type { Snapshot } from "../core/types.ts";
@@ -68,6 +69,8 @@ type Listener = (s: QueueState) => void;
 export class QueueWatcher {
   private issues: LinearIssue[] = [];
   private branches = new Map<string, BranchInfo>();
+  /** States of open PRs' tickets that the queue query doesn't cover (someone else's, backlog, done). */
+  private prTicketStates = new Map<string, TicketState>();
   private polledAt: string | null = null;
   private nextMs: number | null = null;
   private error: string | null = null;
@@ -117,11 +120,18 @@ export class QueueWatcher {
       for (const id of pr.ticketHints) openPrTickets.add(id);
     }
     const { items, withPr } = buildQueue({ issues: this.issues, openPrTickets, branches: this.branches, nowMs: this.now() });
+    const ticketStates: Record<string, TicketState> = {};
+    const byId = new Map(this.issues.map((i) => [i.id, i.state]));
+    for (const id of openPrTickets) {
+      const st = byId.get(id) ?? this.prTicketStates.get(id);
+      if (st) ticketStates[id] = st;
+    }
     return {
       configured: this.configured,
       items,
       withPr,
       blocked: blockedOnMe(this.issues, openPrTickets),
+      ticketStates,
       polledAt: this.polledAt,
       nextPollAt: this.nextMs ? new Date(this.nextMs).toISOString() : null,
       polling: this.polling,
@@ -166,6 +176,7 @@ export class QueueWatcher {
       this.issues = await this.fetchIssues(this.deps.apiKey);
       this.error = null;
       this.alertBlocked(!this.polledAt);
+      await this.refreshPrTicketStates(this.deps.apiKey);
       this.polledAt = new Date(this.now()).toISOString();
       if (this.deps.githubActive?.() ?? true) await this.refreshBranches();
     } catch (e) {
@@ -276,6 +287,47 @@ export class QueueWatcher {
       throw new Error(`Linear ${res.status}: ${body?.errors?.map((e) => e.message).join("; ") || res.statusText}`);
     }
     return body.data;
+  }
+
+  /**
+   * Look up the Linear state of open PRs' tickets the queue query missed, so
+   * every ticket chip on the PR page can show its status. A failure here only
+   * leaves those chips without one.
+   */
+  private async refreshPrTicketStates(key: string): Promise<void> {
+    const known = new Set(this.issues.map((i) => i.id));
+    const ids = new Set<string>();
+    for (const pr of this.deps.prs()) {
+      if (pr.state !== "open") continue;
+      for (const t of pr.tickets) if (!known.has(t.id)) ids.add(t.id);
+    }
+    if (!ids.size) {
+      this.prTicketStates.clear();
+      return;
+    }
+    try {
+      this.prTicketStates = await this.fetchTicketStates(key, [...ids].slice(0, 100));
+    } catch (e) {
+      console.error(`[queue] PR ticket states failed: ${(e as Error).message.replaceAll(key, "[redacted]")}`);
+    }
+  }
+
+  /** One aliased query: issue(id:) takes an identifier like PLAT-2031. Unknown IDs just come back null. */
+  private async fetchTicketStates(key: string, ids: string[]): Promise<Map<string, TicketState>> {
+    const fields = ids.map((id, n) => `t${n}: issue(id: ${JSON.stringify(id)}) { identifier state { name type color } }`).join("\n");
+    const res = await this.fetch(LINEAR_API, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: key },
+      body: JSON.stringify({ query: `query {\n${fields}\n}` }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    type Node = { identifier: string; state: TicketState | null } | null;
+    const body = (await res.json().catch(() => null)) as { data?: Record<string, Node> | null } | null;
+    // Partial errors (a deleted or inaccessible ticket) still return the rest.
+    if (!res.ok || !body?.data) throw new Error(`Linear ${res.status}: ${res.statusText}`);
+    const out = new Map<string, TicketState>();
+    for (const n of Object.values(body.data)) if (n?.state) out.set(n.identifier, n.state);
+    return out;
   }
 
   private async fetchIssues(key: string): Promise<LinearIssue[]> {

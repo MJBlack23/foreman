@@ -91,6 +91,8 @@ On each row, the copy icon copies Linear's branch name, so the PR links back to 
 
 The Queue pill in the side nav counts tickets assigned to you that are blocked, PR or not, and a banner at the top of the Queue page lists them. When a ticket assigned to you moves into a Blocked state, Foreman sends a macOS notification that opens the ticket in Linear, whether or not it has a PR. It alerts once per trip into Blocked, so a ticket that leaves Blocked and comes back alerts again; after a restart, several blocked tickets collapse into one notification.
 
+On the PRs page, each open PR's Linear ticket chip shows the ticket's status, and turns red when it's Blocked. Your queued tickets get their status from the queue poll; any other tickets on open PRs are looked up in the same poll, every 3 minutes.
+
 It needs `LINEAR_API_KEY`, a personal Linear key, in Doppler project `foreman`. Read access is enough for the page; "Send to Night-Shift" also needs Write. Without it the page shows a "not set up" note.
 
 ## Data
