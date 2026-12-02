@@ -51,13 +51,14 @@ ARGO_PRD_URL=http://127.0.0.1:7899 ARGO_PRD_TOKEN=fake-token ARGO_NATIVE_CONFIRM
 - checks `GET /health` every 10 minutes (down means a non-2xx answer or none within 10 seconds, two checks in a row);
 - polls the App Platform status every 30 minutes, or every minute while a deployment is in progress;
 - sends a macOS notification when health goes down or comes back, and when a deployment ends in `ERROR`;
-- sends `POST /tick` when you click "Tick now", after a macOS confirm dialog.
+- sends `POST /tick` when you click "Tick now", after a macOS confirm dialog;
+- shows the app's App Platform logs: run logs live, plus the latest deployment's build and deploy logs, with the same include/exclude filters as the Cluster page. The server fetches them from DigitalOcean, so the signed log URLs never reach the browser.
 
 Checks and manual ticks are kept in the database for 7 days. When the server isn't running nothing is checked, and the uptime strip shows that time as no data. The top-bar link carries a dot: green healthy, amber deploying, red down or the last deploy failed.
 
 It reads two variables from Doppler project `foreman` (add them as references to `night-shift`/`prd` so rotation carries over):
 
-- `DO_API_TOKEN`: a read-only DigitalOcean token. Without it the App Platform card says "not configured".
+- `DO_API_TOKEN`: a read-only DigitalOcean token. Without it the App Platform card says "not configured" and there are no logs.
 - `NIGHT_SHIFT_TICK_SECRET`: night-shift's `TICK_SECRET`. Without it "Tick now" is disabled.
 
 The health check needs neither.

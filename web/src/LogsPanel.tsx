@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { compileRules, type FilterRule, lineMatches } from "../../core/cluster.ts";
 import type { ClusterEnv, ClusterPod, LogLine } from "../../core/types.ts";
 
@@ -29,8 +29,7 @@ function saveRules(key: string, rules: FilterRule[]) {
 
 /**
  * Live tail of one pod, or every pod of a Deployment, through the dashboard
- * server. Filtering runs here on the last 5,000 lines, so changing a rule
- * re-filters what already arrived.
+ * server.
  */
 export function LogsPanel({
   env,
@@ -51,25 +50,10 @@ export function LogsPanel({
   const [container, setContainer] = useState("");
   const [containers, setContainers] = useState<string[]>([]);
   const [previous, setPrevious] = useState(false);
-  const [paused, setPaused] = useState(false);
-  const [lines, setLines] = useState<LogLine[]>([]);
-  const [frozen, setFrozen] = useState<LogLine[] | null>(null);
-  const [received, setReceived] = useState(0);
-  const [pausedAt, setPausedAt] = useState(0);
-  const [status, setStatus] = useState<StreamStatus>("connecting");
-  const [message, setMessage] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-  const rulesKey = `cluster-log-rules:${app}`;
-  const [rules, setRules] = useState<FilterRule[]>(() => loadRules(rulesKey));
-  const [draft, setDraft] = useState<FilterRule>({ mode: "include", text: "", regex: false });
-  const [wrap, setWrap] = useState(true);
-  const scroller = useRef<HTMLDivElement>(null);
-  const stick = useRef(true);
 
   const podInfo = pods.find((p) => p.name === pod);
   const canPrevious = !!podInfo && podInfo.restarts > 0;
 
-  useEffect(() => saveRules(rulesKey, rules), [rulesKey, rules]);
   useEffect(() => {
     if (!canPrevious) setPrevious(false);
   }, [canPrevious]);
@@ -91,18 +75,120 @@ export function LogsPanel({
     };
   }, [env, app, pod]);
 
+  let url: string | null = null;
+  if (pod != null) {
+    const q = new URLSearchParams({ tail: "500", previous: previous ? "1" : "0" });
+    if (pod) q.set("pod", pod);
+    if (container) q.set("container", container);
+    url = `/api/cluster/${env}/apps/${encodeURIComponent(app)}/logs?${q}`;
+  }
+
+  return (
+    <LogViewer
+      url={url}
+      rulesKey={`cluster-log-rules:${app}`}
+      emptyText="Pick a pod to see its logs."
+      canReconnect={!previous}
+      labels={
+        previous
+          ? { streaming: "Previous container", ended: "End of previous container’s log", gone: "Pod no longer exists" }
+          : { gone: "Pod no longer exists" }
+      }
+      linePrefix={pod === "" ? (l) => l.pod.replace(`cloudspot-${app}-`, "") : undefined}
+      controls={
+        <>
+          <label className="field">
+            <span className="sr-only">Pod</span>
+            <select value={pod ?? ""} onChange={(e) => onPod(e.target.value)} aria-label="Pod">
+              {allowAll && <option value="">All pods</option>}
+              {!allowAll && pod == null && <option value="">Pick a pod</option>}
+              {pods.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {containers.length > 1 && (
+            <select value={container} onChange={(e) => setContainer(e.target.value)} aria-label="Container">
+              <option value="">Default container</option>
+              {containers.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          )}
+          <label className={`check ${canPrevious ? "" : "disabled"}`} title={canPrevious ? "Logs of the container before its last restart" : "Only for a pod that has restarted"}>
+            <input type="checkbox" checked={previous} disabled={!canPrevious} onChange={(e) => setPrevious(e.target.checked)} /> Previous container
+          </label>
+        </>
+      }
+    />
+  );
+}
+
+const STATUS_TEXT: Record<StreamStatus, string> = {
+  connecting: "Connecting…",
+  streaming: "Live",
+  ended: "Stream ended",
+  gone: "Gone",
+  error: "Error",
+  disconnected: "Disconnected",
+};
+
+/**
+ * A live log stream from one of the dashboard server's SSE log endpoints
+ * ("lines", "end" and "fail" events). Filtering runs here on the last 5,000
+ * lines, so changing a rule re-filters what already arrived.
+ */
+export function LogViewer({
+  url,
+  rulesKey,
+  emptyText,
+  controls,
+  labels,
+  linePrefix,
+  canReconnect = true,
+  title = "Logs",
+}: {
+  /** The SSE endpoint; null shows `emptyText` and streams nothing. */
+  url: string | null;
+  rulesKey: string;
+  emptyText: string;
+  /** Pickers etc. after the title. */
+  controls?: ReactNode;
+  labels?: Partial<Record<StreamStatus, string>>;
+  /** Short tag before each line, e.g. the pod. */
+  linePrefix?: (l: LogLine) => string | null;
+  canReconnect?: boolean;
+  title?: string;
+}) {
+  const [paused, setPaused] = useState(false);
+  const [lines, setLines] = useState<LogLine[]>([]);
+  const [frozen, setFrozen] = useState<LogLine[] | null>(null);
+  const [received, setReceived] = useState(0);
+  const [pausedAt, setPausedAt] = useState(0);
+  const [status, setStatus] = useState<StreamStatus>("connecting");
+  const [message, setMessage] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [rules, setRules] = useState<FilterRule[]>(() => loadRules(rulesKey));
+  const [draft, setDraft] = useState<FilterRule>({ mode: "include", text: "", regex: false });
+  const [wrap, setWrap] = useState(true);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  useEffect(() => saveRules(rulesKey, rules), [rulesKey, rules]);
+
   // The stream itself.
   useEffect(() => {
-    if (pod == null) return;
+    if (url == null) return;
     setLines([]);
     setReceived(0);
     setStatus("connecting");
     setMessage(null);
     stick.current = true;
-    const q = new URLSearchParams({ tail: "500", previous: previous ? "1" : "0" });
-    if (pod) q.set("pod", pod);
-    if (container) q.set("container", container);
-    const es = new EventSource(`/api/cluster/${env}/apps/${encodeURIComponent(app)}/logs?${q}`);
+    const es = new EventSource(url);
     let done = false;
     es.onopen = () => setStatus((s) => (s === "connecting" ? "streaming" : s));
     es.addEventListener("lines", (e) => {
@@ -135,7 +221,7 @@ export function LogsPanel({
       setStatus("disconnected");
     };
     return () => es.close();
-  }, [env, app, pod, container, previous, attempt]);
+  }, [url, attempt]);
 
   const compiled = useMemo(() => compileRules(rules), [rules]);
   const source = paused && frozen ? frozen : lines;
@@ -164,45 +250,12 @@ export function LogsPanel({
     setDraft({ ...draft, text: "" });
   };
 
-  const multiPod = pod === "";
-  const statusText: Record<StreamStatus, string> = {
-    connecting: "Connecting…",
-    streaming: previous ? "Previous container" : "Live",
-    ended: previous ? "End of previous container’s log" : "Stream ended",
-    gone: "Pod no longer exists",
-    error: "Error",
-    disconnected: "Disconnected",
-  };
-
+  const statusText = { ...STATUS_TEXT, ...labels };
   return (
     <section className="cluster-card logs">
       <div className="logs-head">
-        <h2 className="cluster-group-title">Logs</h2>
-        <label className="field">
-          <span className="sr-only">Pod</span>
-          <select value={pod ?? ""} onChange={(e) => onPod(e.target.value)} aria-label="Pod">
-            {allowAll && <option value="">All pods</option>}
-            {!allowAll && pod == null && <option value="">Pick a pod</option>}
-            {pods.map((p) => (
-              <option key={p.name} value={p.name}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {containers.length > 1 && (
-          <select value={container} onChange={(e) => setContainer(e.target.value)} aria-label="Container">
-            <option value="">Default container</option>
-            {containers.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        )}
-        <label className={`check ${canPrevious ? "" : "disabled"}`} title={canPrevious ? "Logs of the container before its last restart" : "Only for a pod that has restarted"}>
-          <input type="checkbox" checked={previous} disabled={!canPrevious} onChange={(e) => setPrevious(e.target.checked)} /> Previous container
-        </label>
+        <h2 className="cluster-group-title">{title}</h2>
+        {controls}
         <button className="button" onClick={togglePause} disabled={status !== "streaming" && !paused}>
           {paused ? `Resume${received - pausedAt ? ` (${received - pausedAt} new)` : ""}` : "Pause"}
         </button>
@@ -212,7 +265,7 @@ export function LogsPanel({
         <span className={`stream-badge ${status === "streaming" ? "live" : status === "connecting" ? "loading" : status === "error" || status === "disconnected" ? "error" : "ended"}`}>
           <span className="dot" aria-hidden /> {statusText[status]}
         </span>
-        {(status === "disconnected" || status === "error" || status === "ended") && !previous && (
+        {(status === "disconnected" || status === "error" || status === "ended") && canReconnect && (
           <button className="link-button" onClick={() => setAttempt((n) => n + 1)}>
             Reconnect
           </button>
@@ -280,20 +333,23 @@ export function LogsPanel({
         role="log"
         aria-live="off"
       >
-        {pod == null ? (
-          <p className="muted small">Pick a pod to see its logs.</p>
+        {url == null ? (
+          <p className="muted small">{emptyText}</p>
         ) : shown.length === 0 ? (
           <p className="muted small">
             {status === "connecting" ? "Connecting…" : source.length ? "No lines match the rules." : message ?? "No log lines yet."}
           </p>
         ) : (
-          shown.map((l, i) => (
+          shown.map((l, i) => {
+            const tag = linePrefix?.(l);
+            return (
             <div className="log-line" key={i}>
               {l.ts && <span className="log-ts">{localTime(l.ts)}</span>}
-              {multiPod && <span className="log-pod">{l.pod.replace(`cloudspot-${app}-`, "")}</span>}
+              {tag && <span className="log-pod">{tag}</span>}
               <span className="log-text">{l.text}</span>
             </div>
-          ))
+            );
+          })
         )}
         {message && shown.length > 0 && <p className={`small ${status === "error" ? "fail-text" : "muted"}`}>{message}</p>}
       </div>

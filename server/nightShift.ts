@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
 import {
   deployAlerts,
   DO_CONSOLE_URL,
@@ -9,6 +10,9 @@ import {
   healthAlerts,
   healthState,
   HISTORY_MS,
+  isLogType,
+  type LogType,
+  parseDoLogLine,
   NIGHT_SHIFT_APP_ID,
   NIGHT_SHIFT_REPO_URL,
   NIGHT_SHIFT_URL,
@@ -323,6 +327,55 @@ export class NightShiftWatcher {
     }
   }
 
+  /**
+   * Stream App Platform logs. DO hands back a signed URL: a live stream while
+   * the app runs (or a build is in progress), else the latest deployment's
+   * finished log files. Lines go to `onLine` until the stream ends or `signal`
+   * aborts. Resolves to whether it was live. The signed URLs stay on the server.
+   */
+  async logs(
+    type: LogType,
+    tail: number,
+    onLine: (l: { pod: string; ts: string | null; text: string }) => void,
+    signal: AbortSignal,
+  ): Promise<{ live: boolean }> {
+    const token = this.deps.config.doToken;
+    if (!token) throw new Error("DO_API_TOKEN isn't set");
+    const q = new URLSearchParams({ type, follow: "true", tail_lines: String(tail) });
+    const res = await this.fetch(`${DO_API}/apps/${NIGHT_SHIFT_APP_ID}/logs?${q}`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    const body = (await res.json().catch(() => null)) as { live_url?: string; historic_urls?: string[]; message?: string } | null;
+    const urls = body?.live_url ? [body.live_url] : (body?.historic_urls ?? []);
+    if (!res.ok || !urls.length) {
+      throw new Error(`DigitalOcean ${res.status}${body?.message ? `: ${body.message}` : res.ok ? ": no logs for this type yet" : ""}`);
+    }
+    for (const url of urls) {
+      // Finished logs are gzipped with Content-Encoding, which fetch undoes.
+      const stream = await this.fetch(url, { signal });
+      if (!stream.ok || !stream.body) throw new Error(`DigitalOcean log stream ${stream.status}`);
+      const decoder = new TextDecoder();
+      let buf = "";
+      for await (const chunk of stream.body as unknown as AsyncIterable<Uint8Array>) {
+        buf += decoder.decode(chunk, { stream: true });
+        const parts = buf.split("\n");
+        buf = parts.pop()!;
+        for (const p of parts) if (p.trim()) onLine(parseDoLogLine(p));
+      }
+      buf += decoder.decode();
+      if (buf.trim()) onLine(parseDoLogLine(buf));
+    }
+    return { live: !!body?.live_url };
+  }
+
+  /** Error text with the DO token and any signed URL removed. */
+  redact(msg: string): string {
+    const token = this.deps.config.doToken;
+    const out = msg.replace(/https:\/\/\S+\?\S*(token|Signature|Credential)=\S+/g, "[log URL]");
+    return token ? out.replaceAll(token, "[redacted]") : out;
+  }
+
   private schedule(which: "health" | "status", delay: number) {
     if (this.stopped) return;
     const at = this.now() + delay;
@@ -372,6 +425,53 @@ export function nightShiftRoutes(app: Hono, svc: NightShiftWatcher, origins: str
   app.post("/api/night-shift/check", async (c) => {
     await svc.checkNow();
     return c.json(svc.state());
+  });
+
+  /** Live App Platform logs as SSE: the same "lines" / "end" / "fail" events as the cluster logs. */
+  app.get("/api/night-shift/logs", (c) => {
+    if (!svc.state().canPollStatus) return c.json({ error: "DO_API_TOKEN isn't set." }, 400);
+    const type = c.req.query("type") ?? "RUN";
+    if (!isLogType(type)) return c.json({ error: "bad log type" }, 400);
+    const tail = Math.min(5000, Math.max(1, Number(c.req.query("tail") ?? 500) || 500));
+    return streamSSE(c, async (stream) => {
+      const abort = new AbortController();
+      stream.onAbort(() => abort.abort());
+      const heartbeat = setInterval(() => stream.writeSSE({ event: "ping", data: "" }).catch(() => {}), 25_000);
+      let batch: { pod: string; ts: string | null; text: string }[] = [];
+      let flushTimer: NodeJS.Timeout | null = null;
+      const flush = () => {
+        if (flushTimer) clearTimeout(flushTimer);
+        flushTimer = null;
+        if (!batch.length) return;
+        const data = JSON.stringify(batch);
+        batch = [];
+        stream.writeSSE({ event: "lines", data }).catch(() => {});
+      };
+      try {
+        const { live } = await svc.logs(
+          type,
+          tail,
+          (l) => {
+            batch.push(l);
+            if (batch.length >= 200) flush();
+            else flushTimer ??= setTimeout(flush, 100);
+          },
+          abort.signal,
+        );
+        flush();
+        const message = live ? undefined : `End of the latest deployment’s ${type.toLowerCase()} log.`;
+        if (!abort.signal.aborted) await stream.writeSSE({ event: "end", data: JSON.stringify({ message }) });
+      } catch (err) {
+        flush();
+        if (!abort.signal.aborted) {
+          const message = svc.redact((err as Error).name === "TimeoutError" ? "DigitalOcean timed out" : ((err as Error).message ?? String(err)));
+          await stream.writeSSE({ event: "fail", data: JSON.stringify({ message }) }).catch(() => {});
+        }
+      } finally {
+        if (flushTimer) clearTimeout(flushTimer);
+        clearInterval(heartbeat);
+      }
+    });
   });
 
   app.post("/api/night-shift/tick", async (c) => {

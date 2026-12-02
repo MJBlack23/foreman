@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deployAlerts,
+  parseDoLogLine,
   type Deployment,
   downSince,
   type HealthCheck,
@@ -114,5 +115,23 @@ describe("tickResult", () => {
     expect(tickResult(409)).toBe("already-running");
     expect(tickResult(401)).toBe("unauthorized");
     expect(tickResult(500)).toBe("error");
+  });
+});
+
+describe("parseDoLogLine", () => {
+  it("splits App Platform's component, timestamp and text", () => {
+    expect(parseDoLogLine('night-shift 2026-12-02T11:12:57.040530697Z {"event":"tick.started"}')).toEqual({
+      pod: "night-shift",
+      ts: "2026-12-02T11:12:57.040530697Z",
+      text: '{"event":"tick.started"}',
+    });
+  });
+
+  it("drops build logs' ANSI colours", () => {
+    expect(parseDoLogLine("night-shift 2026-12-01T22:01:52.92Z \x1b[34m│\x1b[0m => Selecting branch").text).toBe("│ => Selecting branch");
+  });
+
+  it("keeps anything else whole", () => {
+    expect(parseDoLogLine("Step 3/9 : RUN pnpm install")).toEqual({ pod: "", ts: null, text: "Step 3/9 : RUN pnpm install" });
   });
 });

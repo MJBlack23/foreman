@@ -10,6 +10,8 @@ import {
   type TickRecord,
 } from "../../core/nightShift.ts";
 import { formatAgo } from "../../core/pr.ts";
+import { LOG_TYPES, type LogType } from "../../core/nightShift.ts";
+import { LogViewer } from "./LogsPanel.tsx";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { Ext, hhmm } from "./ui.tsx";
 
@@ -111,6 +113,7 @@ export function NightShiftPage({ state, connected, now }: { state: NightShiftSta
         <DeployCard state={state} now={now} />
       </div>
       <TicksCard ticks={state.ticks} now={now} canTick={state.canTick} />
+      {state.canPollStatus && <NightShiftLogs />}
       <Toasts items={toasts.items} onDismiss={toasts.dismiss} />
     </div>
   );
@@ -299,5 +302,28 @@ function TicksCard({ ticks, now, canTick }: { ticks: TickRecord[]; now: number; 
         </ul>
       )}
     </section>
+  );
+}
+
+const LOG_TYPE_LABEL: Record<LogType, string> = { RUN: "Run", BUILD: "Build", DEPLOY: "Deploy" };
+
+/** Live App Platform logs for the night-shift app, streamed through the Foreman server. */
+function NightShiftLogs() {
+  const [type, setType] = useState<LogType>("RUN");
+  return (
+    <LogViewer
+      url={`/api/night-shift/logs?type=${type}&tail=500`}
+      rulesKey="night-shift-log-rules"
+      emptyText=""
+      controls={
+        <select value={type} onChange={(e) => setType(e.target.value as LogType)} aria-label="Log type">
+          {LOG_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {LOG_TYPE_LABEL[t]} logs
+            </option>
+          ))}
+        </select>
+      }
+    />
   );
 }

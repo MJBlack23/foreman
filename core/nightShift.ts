@@ -240,3 +240,25 @@ export function tickResult(status: number): TickResult {
   if (status === 401 || status === 403) return "unauthorized";
   return "error";
 }
+
+// ── Logs ─────────────────────────────────────────────────────────────────
+
+/** App Platform log types: the running app, its builds, its deploys. */
+export const LOG_TYPES = ["RUN", "BUILD", "DEPLOY"] as const;
+export type LogType = (typeof LOG_TYPES)[number];
+export const isLogType = (s: string | undefined): s is LogType => (LOG_TYPES as readonly string[]).includes(s ?? "");
+
+const DO_LOG_LINE = /^(\S+) (\d{4}-\d\d-\d\dT[\d:.]+Z) ?(.*)$/;
+
+// Build logs colour their box drawing with ANSI escapes.
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+/**
+ * One line of App Platform's log stream: "<component> <RFC3339 time> <text>",
+ * without ANSI colour codes. Anything else is all text.
+ */
+export function parseDoLogLine(raw: string): { pod: string; ts: string | null; text: string } {
+  raw = raw.replace(ANSI, "").replace(/\r$/, "");
+  const m = DO_LOG_LINE.exec(raw);
+  return m ? { pod: m[1]!, ts: m[2]!, text: m[3]! } : { pod: "", ts: null, text: raw };
+}

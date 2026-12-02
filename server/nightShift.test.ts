@@ -117,3 +117,58 @@ describe("NightShiftWatcher", () => {
     expect(w.state().ticks).toEqual([]);
   });
 });
+
+describe("night-shift logs", () => {
+  const LIVE = "https://proxy-sfo3.ondigitalocean.app/?token=signed-secret";
+  /** A streamed body that arrives in awkward chunks, splitting a line in two. */
+  const chunked = (parts: string[]) =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          for (const p of parts) c.enqueue(new TextEncoder().encode(p));
+          c.close();
+        },
+      }),
+    );
+
+  it("asks DO for a live URL, then streams its lines parsed", async () => {
+    const { w, calls } = setup({
+      handler: (url) => {
+        if (url.includes(`/apps/${NIGHT_SHIFT_APP_ID}/logs?`)) return json({ url: "x", live_url: LIVE });
+        if (url === LIVE) return chunked(["night-shift 2026-12-02T11:12:57.04Z tick.st", "arted\nnight-shift 2026-12-02T11:12:58Z tick.done\n"]);
+        return new Response("nope", { status: 404 });
+      },
+    });
+    const lines: unknown[] = [];
+    expect(await w.logs("BUILD", 50, (l) => lines.push(l), new AbortController().signal)).toEqual({ live: true });
+    expect(lines).toEqual([
+      { pod: "night-shift", ts: "2026-12-02T11:12:57.04Z", text: "tick.started" },
+      { pod: "night-shift", ts: "2026-12-02T11:12:58Z", text: "tick.done" },
+    ]);
+    const ask = new URL(calls[0]!.url);
+    expect(Object.fromEntries(ask.searchParams)).toEqual({ type: "BUILD", follow: "true", tail_lines: "50" });
+    expect((calls[0]!.init?.headers as Record<string, string>).authorization).toBe("Bearer do-token");
+  });
+
+  it("reads the finished log files when there's no live stream", async () => {
+    const files = ["https://logs.example/build.log?X-Amz-Signature=abc", "https://logs.example/build2.log?X-Amz-Signature=def"];
+    const { w } = setup({
+      handler: (url) => {
+        if (url.includes("/logs?")) return json({ historic_urls: files });
+        if (url === files[0]) return chunked(["night-shift 2026-12-01T22:01:52Z one\n"]);
+        if (url === files[1]) return chunked(["night-shift 2026-12-01T22:01:53Z two"]);
+        return new Response("nope", { status: 404 });
+      },
+    });
+    const lines: { text: string }[] = [];
+    expect(await w.logs("BUILD", 50, (l) => lines.push(l), new AbortController().signal)).toEqual({ live: false });
+    expect(lines.map((l) => l.text)).toEqual(["one", "two"]);
+    expect(w.redact(`fetch ${files[0]} failed`)).toBe("fetch [log URL] failed");
+  });
+
+  it("explains a DO error, and never shows the token or the signed URL", async () => {
+    const { w } = setup({ handler: () => json({ id: "forbidden", message: "You are not authorized" }, 403) });
+    await expect(w.logs("RUN", 10, () => {}, new AbortController().signal)).rejects.toThrow("DigitalOcean 403: You are not authorized");
+    expect(w.redact(`failed at ${LIVE} with do-token`)).toBe("failed at [log URL] with [redacted]");
+  });
+});
