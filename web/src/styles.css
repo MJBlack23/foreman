@@ -94,6 +94,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 .poll-fill { height: 100%; width: 100%; transform-origin: left center; background: var(--green); transition: transform 1s linear; }
 .poll.polling .poll-fill { background: var(--accent); transition: transform 0.25s ease-out; animation: pulse 1.2s ease-in-out infinite; }
 .poll.error .poll-fill, .poll.offline .poll-fill { background: var(--red); }
+.poll.paused .poll-fill { background: var(--muted); opacity: 0.4; }
 .poll-anchor { position: relative; display: inline-flex; }
 .poll-refresh { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--topbar-text); cursor: pointer; }
 .poll-refresh:hover:not(:disabled), .poll-refresh:focus-visible { background: rgba(255, 255, 255, 0.12); }

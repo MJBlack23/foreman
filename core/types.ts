@@ -233,6 +233,8 @@ export interface Snapshot {
   nextPrPollAt: string | null;
   /** A poll is running right now (scheduled or manual). */
   polling: boolean;
+  /** No Foreman page is focused, so GitHub polling is paused until one is. */
+  paused: boolean;
   lastError: string | null;
   /** GitHub REST core bucket (search and GraphQL have their own). */
   rateLimit: { remaining: number; limit: number; resetAt: string } | null;

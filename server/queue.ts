@@ -53,6 +53,8 @@ export interface QueueDeps {
   /** The PR poller's latest snapshot: its open PRs count as "has a PR" too. */
   prs: () => Snapshot["prs"];
   branchesMatching: (terms: string[]) => Promise<Map<string, BranchInfo[]>>;
+  /** Whether a Foreman page is focused; the GitHub branch lookup only runs then. Omitted means always. */
+  githubActive?: () => boolean;
   /** Where "ticket moved to Blocked" alerts go; without both, no alerts (tests). */
   seen?: { notifiedIds(): Set<string>; syncNotified(prefix: string, ids: string[]): void };
   notify?: (n: PlannedNotification) => void;
@@ -165,12 +167,7 @@ export class QueueWatcher {
       this.error = null;
       this.alertBlocked(!this.polledAt);
       this.polledAt = new Date(this.now()).toISOString();
-      try {
-        this.branches = await this.findBranches();
-      } catch (e) {
-        // Lanes fall back to Linear's state; the issues themselves are still right.
-        console.error(`[queue] branch lookup failed: ${(e as Error).message}`);
-      }
+      if (this.deps.githubActive?.() ?? true) await this.refreshBranches();
     } catch (e) {
       this.error = ((e as Error).message ?? String(e)).replaceAll(this.deps.apiKey, "[redacted]");
       console.error(`[queue] Linear poll failed: ${this.error}`);
@@ -292,6 +289,21 @@ export class QueueWatcher {
       after = data.issues.pageInfo.endCursor;
     }
     return out;
+  }
+
+  /**
+   * Look up GitHub branches for the queued issues. Runs with each Linear poll
+   * while a page is focused, and again when one regains focus.
+   */
+  async refreshBranches(): Promise<void> {
+    if (!this.issues.length) return;
+    try {
+      this.branches = await this.findBranches();
+      this.emit();
+    } catch (e) {
+      // Lanes fall back to Linear's state; the issues themselves are still right.
+      console.error(`[queue] branch lookup failed: ${(e as Error).message}`);
+    }
   }
 
   /** Branches on GitHub for issues with no open PR. */

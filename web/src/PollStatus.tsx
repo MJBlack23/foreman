@@ -27,7 +27,8 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
     }
   };
 
-  const state = !connected ? "offline" : snapshot?.lastError ? "error" : busy ? "polling" : "idle";
+  const paused = !busy && !!snapshot?.paused;
+  const state = !connected ? "offline" : snapshot?.lastError ? "error" : busy ? "polling" : paused ? "paused" : "idle";
 
   return (
     <div className={`poll ${state}`}>
@@ -41,7 +42,7 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round(progress * 100)}
-          aria-valuetext={busy ? "Refreshing" : secsLeft != null ? `${secsLeft} seconds until refresh` : "Waiting for first poll"}
+          aria-valuetext={busy ? "Refreshing" : paused ? "Paused while no Foreman page is focused" : secsLeft != null ? `${secsLeft} seconds until refresh` : "Waiting for first poll"}
         >
           <div className="poll-fill" style={{ transform: `scaleX(${progress})` }} />
         </div>
@@ -55,6 +56,7 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
           ) : (
             <span className="poll-tip-row">API budget not known yet</span>
           )}
+          {paused && <span className="poll-tip-row">Paused: GitHub is polled only while a Foreman page is focused</span>}
           <span className="poll-tip-row dim">
             {busy
               ? "Refreshing now…"

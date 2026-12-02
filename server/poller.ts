@@ -37,6 +37,9 @@ export class Poller {
   private running: Promise<void> | null = null;
   private polling = false;
   private stopped = false;
+  /** A Foreman page is focused: only then is the next poll scheduled. */
+  private active = false;
+  private lastTickEndMs = 0;
 
   constructor(
     private gh: GitHub,
@@ -48,15 +51,41 @@ export class Poller {
     this.current = this.compute(Date.now()).snapshot;
   }
 
+  /** Polls only while active (a page is focused); see setActive. */
   start() {
     this.stopped = false;
-    void this.runTick();
+    if (this.active) void this.runTick();
   }
 
   stop() {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+  }
+
+  /**
+   * Poll GitHub only while a Foreman page is focused. Losing focus lets a poll
+   * in flight finish but schedules no next one; regaining it polls right away
+   * if one is due, else waits out the rest of the interval.
+   */
+  setActive(active: boolean) {
+    if (active === this.active) return;
+    this.active = active;
+    if (this.stopped) return;
+    if (!active) {
+      if (this.timer) clearTimeout(this.timer);
+      this.timer = null;
+      this.nextTickMs = null;
+    } else if (!this.running) {
+      const wait = Math.max(0, this.lastTickEndMs + RUNS_EVERY_MS - Date.now());
+      if (wait === 0) {
+        void this.runTick();
+        return;
+      }
+      this.nextTickMs = Date.now() + wait;
+      this.timer = setTimeout(() => void this.runTick(), wait);
+    }
+    this.republish();
   }
 
   /**
@@ -82,7 +111,8 @@ export class Poller {
       } finally {
         this.polling = false;
         this.running = null;
-        if (!this.stopped) {
+        this.lastTickEndMs = Date.now();
+        if (!this.stopped && this.active) {
           this.nextTickMs = Date.now() + RUNS_EVERY_MS;
           this.timer = setTimeout(() => void this.runTick(), RUNS_EVERY_MS);
         }
@@ -293,6 +323,7 @@ export class Poller {
           ? new Date(nextPrPollMs(this.lastPrPollMs, this.nextTickMs, RUNS_EVERY_MS, PRS_EVERY_MS)).toISOString()
           : null,
       polling: this.polling,
+      paused: !this.active && !this.polling,
       lastError: this.lastError,
       rateLimit: this.gh.rateLimit,
       typicalMs: typicalDurationMs(this.runs),

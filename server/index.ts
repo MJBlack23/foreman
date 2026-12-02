@@ -10,6 +10,7 @@ import { loadArgoConfig, loadConfig } from "./config.ts";
 import { getSetting, importLegacy, openDb } from "./db.ts";
 import { ghToken, GitHub } from "./github.ts";
 import { ideaRoutes, IdeasStore } from "./ideas.ts";
+import { FocusTracker } from "./focus.ts";
 import { sendNotification } from "./notify.ts";
 import { loadNightShiftConfig, NightShiftStore, NightShiftWatcher, nightShiftRoutes } from "./nightShift.ts";
 import { Poller } from "./poller.ts";
@@ -31,13 +32,21 @@ const argoConfig = loadArgoConfig(config.dataDir);
 const origins = dashboardOrigins(config.port, [Number(process.env.VITE_PORT ?? 5173)]);
 const nativeConfirm = process.env.ARGO_NATIVE_CONFIRM === "0" ? undefined : macConfirm;
 const ideas = new IdeasStore(db);
+// GitHub polling only runs while a Foreman page is focused, to stay under GitHub's rate limits.
+const focus = new FocusTracker();
 const queue = new QueueWatcher({
   apiKey: loadLinearKey(),
   prs: () => poller.snapshot().prs,
   branchesMatching: (terms) => gh.branchesMatching(terms),
+  githubActive: () => focus.active,
   seen: store,
   notify: (n) => sendNotification(n, config.sound),
   dashboardUrl,
+});
+focus.subscribe((active) => {
+  console.log(`[focus] ${active ? "page focused: GitHub polling on" : "no page focused: GitHub polling paused"}`);
+  poller.setActive(active);
+  if (active) void queue.refreshBranches();
 });
 // A new or closed PR moves issues in or out of the queue without waiting for Linear.
 poller.subscribe(() => queue.republish());
@@ -74,6 +83,8 @@ app.get("/api/state", (c) => c.json(poller.snapshot()));
 
 app.get("/api/events", (c) =>
   streamSSE(c, async (stream) => {
+    const client = c.req.query("client") || crypto.randomUUID();
+    focus.set(client, c.req.query("focused") === "1");
     await stream.writeSSE({ event: "snapshot", data: JSON.stringify(poller.snapshot()) });
     await stream.writeSSE({ event: "nightshift", data: JSON.stringify(nightShift.state()) });
     await stream.writeSSE({ event: "ideas", data: JSON.stringify(ideas.list()) });
@@ -99,6 +110,7 @@ app.get("/api/events", (c) =>
         unsubscribeNs();
         unsubscribeIdeas();
         unsubscribeQueue();
+        focus.remove(client);
         clearInterval(heartbeat);
         resolve();
       });
@@ -115,6 +127,16 @@ app.get("/api/runs/:id/jobs", async (c) => {
   } catch (e) {
     return c.json({ error: (e as Error).message }, 502);
   }
+});
+
+/** A page reports whether it's focused; see FocusTracker. */
+app.post("/api/focus", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { client?: unknown; focused?: unknown } | null;
+  if (typeof body?.client !== "string" || !body.client || typeof body.focused !== "boolean") {
+    return c.json({ error: "Send { client: string, focused: boolean }." }, 400);
+  }
+  focus.set(body.client, body.focused);
+  return c.json({ active: focus.active });
 });
 
 app.post("/api/refresh", async (c) => {

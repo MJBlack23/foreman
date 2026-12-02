@@ -18,14 +18,41 @@ export function useSnapshot(): {
   const [queue, setQueue] = useState<QueueState | null>(null);
   const [connected, setConnected] = useState(false);
   useEffect(() => {
-    const es = new EventSource("/api/events");
+    // The server polls GitHub only while some Foreman page is focused, so say when this one is.
+    const client = crypto.randomUUID();
+    const focused = () => document.visibilityState === "visible" && document.hasFocus();
+    let sent: boolean | null = null;
+    const report = (force = false) => {
+      const now = focused();
+      if (!force && now === sent) return;
+      sent = now;
+      void fetch("/api/focus", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client, focused: now }),
+      }).catch(() => {});
+    };
+    const onChange = () => report();
+    window.addEventListener("focus", onChange);
+    window.addEventListener("blur", onChange);
+    document.addEventListener("visibilitychange", onChange);
+    const es = new EventSource(`/api/events?client=${client}&focused=${focused() ? 1 : 0}`);
     es.addEventListener("snapshot", (e) => setSnapshot(JSON.parse((e as MessageEvent).data)));
     es.addEventListener("nightshift", (e) => setNightShift(JSON.parse((e as MessageEvent).data)));
     es.addEventListener("ideas", (e) => setIdeas(JSON.parse((e as MessageEvent).data)));
     es.addEventListener("queue", (e) => setQueue(JSON.parse((e as MessageEvent).data)));
-    es.onopen = () => setConnected(true);
+    // A reconnect reuses the URL's focus value from page load, so correct it.
+    es.onopen = () => {
+      setConnected(true);
+      report(true);
+    };
     es.onerror = () => setConnected(false);
-    return () => es.close();
+    return () => {
+      es.close();
+      window.removeEventListener("focus", onChange);
+      window.removeEventListener("blur", onChange);
+      document.removeEventListener("visibilitychange", onChange);
+    };
   }, []);
   return { snapshot, nightShift, ideas, queue, connected };
 }

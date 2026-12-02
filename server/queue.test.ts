@@ -202,3 +202,23 @@ describe("blocked alerts", () => {
     ]);
   });
 });
+
+describe("branch lookup focus gating", () => {
+  it("skips the GitHub lookup while no page is focused, and runs it on refocus", async () => {
+    let lookups = 0;
+    let active = false;
+    const w = new QueueWatcher({
+      apiKey: "lin_api_secret",
+      prs: () => [],
+      branchesMatching: async () => (lookups++, new Map()),
+      githubActive: () => active,
+      fetch: fakeLinear({ nodes: [issueNode("PLAT-1", "PLAT")] }).fetch,
+    });
+    await w.poll();
+    w.stop();
+    expect(lookups).toBe(0);
+    active = true;
+    await w.refreshBranches();
+    expect(lookups).toBe(1);
+  });
+});
