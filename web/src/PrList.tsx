@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { formatAgo } from "../../core/pr.ts";
 import { STATUS_LABEL } from "../../core/status.ts";
@@ -8,7 +8,7 @@ import { isBlockedState, type TicketState } from "../../core/queue.ts";
 import { PrDetails, prTone } from "./PrDetails.tsx";
 import { ChecksBadge, Ext, hhmm, PrLabels, ReviewBadge, ReviewDetail } from "./ui.tsx";
 
-type PrTab = "open" | "done";
+type PrTab = "open" | "done" | "hidden";
 const TAB_KEY = "merge-watch:pr-tab";
 
 type ViewTransitionDoc = Document & {
@@ -30,14 +30,28 @@ function animateLayout(update: () => void): Promise<void> {
 }
 
 const NO_STATES: Record<string, TicketState> = {};
+const NO_HIDDEN: number[] = [];
+
+/** Hide or unhide a PR on the server; the new list comes back in the next snapshot. */
+async function setPrHidden(number: number, hidden: boolean) {
+  const res = await fetch("/api/prs/hidden", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ number, hidden }),
+  });
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.statusText);
+}
 
 export function PrTabs({
   prs,
   typicalMs,
   now,
   ticketStates = NO_STATES,
+  hidden = NO_HIDDEN,
 }: {
   prs: PrView[];
+  /** PR numbers hidden from Open and Merged & closed (saved on the server). */
+  hidden?: number[];
   typicalMs: number | null;
   now: number;
   /** Linear state of open PRs' tickets, from the queue poll. */
@@ -45,13 +59,22 @@ export function PrTabs({
 }) {
   const [tab, setTab] = useState<PrTab>(() => {
     try {
-      return localStorage.getItem(TAB_KEY) === "done" ? "done" : "open";
+      const saved = localStorage.getItem(TAB_KEY);
+      return saved === "done" || saved === "hidden" ? saved : "open";
     } catch {
       return "open";
     }
   });
   const [expanded, setExpanded] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  // Hides and unhides clicked but not yet back from the server, so the card moves at once.
+  const [pending, setPending] = useState<Record<number, boolean>>({});
+  useEffect(() => setPending({}), [hidden.join(",")]);
+  const hiddenSet = useMemo(() => {
+    const set = new Set(hidden);
+    for (const [n, h] of Object.entries(pending)) h ? set.add(Number(n)) : set.delete(Number(n));
+    return set;
+  }, [hidden, pending]);
   const searchRef = useRef<HTMLInputElement>(null);
 
   // "/" jumps to the search box, like GitHub.
@@ -94,11 +117,27 @@ export function PrTabs({
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
+  const setHidden = async (n: number, hide: boolean) => {
+    if (expanded === n) setExpanded(null);
+    setPending((p) => ({ ...p, [n]: hide }));
+    try {
+      await setPrHidden(n, hide);
+    } catch (e) {
+      setPending(({ [n]: _, ...rest }) => rest);
+      alert(`Couldn't ${hide ? "hide" : "unhide"} #${n}: ${(e as Error).message}`);
+    }
+  };
+
   const matching = prs.filter((p) => matchesQuery(p, query));
-  const open = matching.filter((p) => p.state === "open");
-  const done = matching.filter((p) => p.state === "closed");
-  const shown = tab === "open" ? open : done;
-  const other = tab === "open" ? done : open;
+  const hiddenPrs = matching.filter((p) => hiddenSet.has(p.number));
+  const visible = matching.filter((p) => !hiddenSet.has(p.number));
+  const open = visible.filter((p) => p.state === "open");
+  const done = visible.filter((p) => p.state === "closed");
+  const anyHidden = prs.some((p) => hiddenSet.has(p.number));
+  // The Hidden tab only shows while something is hidden; with nothing left in it, fall back to Open.
+  const current: PrTab = tab === "hidden" && !anyHidden ? "open" : tab;
+  const shown = current === "open" ? open : current === "done" ? done : hiddenPrs;
+  const other = current === "open" ? done : open;
   const searching = query.trim().length > 0;
 
   return (
@@ -131,28 +170,40 @@ export function PrTabs({
         )}
       </div>
       <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "open"} className={tab === "open" ? "active" : ""} onClick={() => choose("open")}>
+        <button role="tab" aria-selected={current === "open"} className={current === "open" ? "active" : ""} onClick={() => choose("open")}>
           Open <span className="count">{open.length}</span>
         </button>
-        <button role="tab" aria-selected={tab === "done"} className={tab === "done" ? "active" : ""} onClick={() => choose("done")}>
+        <button role="tab" aria-selected={current === "done"} className={current === "done" ? "active" : ""} onClick={() => choose("done")}>
           Merged &amp; closed · 24h <span className="count">{done.length}</span>
         </button>
+        {anyHidden && (
+          <button
+            role="tab"
+            aria-selected={current === "hidden"}
+            className={`tab-secondary ${current === "hidden" ? "active" : ""}`}
+            onClick={() => choose("hidden")}
+          >
+            Hidden <span className="count">{hiddenPrs.length}</span>
+          </button>
+        )}
       </div>
       {shown.length === 0 ? (
         <p className="muted">
           {searching ? (
             <>
-              No {tab === "open" ? "open" : "merged or closed"} PRs match “{query.trim()}”.
+              No {current === "open" ? "open" : current === "done" ? "merged or closed" : "hidden"} PRs match “{query.trim()}”.
               {other.length > 0 && (
                 <>
                   {" "}
-                  <button className="link-button" onClick={() => choose(tab === "open" ? "done" : "open")}>
-                    {other.length} in {tab === "open" ? "Merged & closed" : "Open"}
+                  <button className="link-button" onClick={() => choose(current === "open" ? "done" : "open")}>
+                    {other.length} in {current === "open" ? "Merged & closed" : "Open"}
                   </button>
                 </>
               )}
             </>
-          ) : tab === "open" ? (
+          ) : current === "hidden" ? (
+            "No hidden PRs."
+          ) : current === "open" ? (
             "No open PRs."
           ) : (
             "Nothing merged or closed in the last 24 hours."
@@ -169,6 +220,8 @@ export function PrTabs({
               typicalMs={typicalMs}
               now={now}
               ticketStates={ticketStates}
+              hidden={current === "hidden"}
+              onHide={(hide) => void setHidden(pr.number, hide)}
             />
           ))}
         </ul>
@@ -184,6 +237,8 @@ function PrCard({
   typicalMs,
   now,
   ticketStates,
+  hidden,
+  onHide,
 }: {
   pr: PrView;
   expanded: boolean;
@@ -191,11 +246,14 @@ function PrCard({
   typicalMs: number | null;
   now: number;
   ticketStates: Record<string, TicketState>;
+  /** Shown in the Hidden tab: offers Unhide instead of the hide button. */
+  hidden: boolean;
+  onHide: (hide: boolean) => void;
 }) {
   return (
     <li
       id={`pr-${pr.number}`}
-      className={`pr-row ${expanded ? `expanded tone-${prTone(pr)}` : ""}`}
+      className={`pr-row ${expanded ? `expanded tone-${prTone(pr)}` : ""} ${hidden ? "is-hidden" : ""}`}
       style={{ viewTransitionName: `pr-${pr.number}` }}
       // A collapsed card opens on click anywhere; an open one closes from its header,
       // so selecting text or clicking inside the details doesn't fold it away.
@@ -215,6 +273,30 @@ function PrCard({
         {pr.author === "claude" && <span className="pill bot">claude[bot]</span>}
         <TicketChips tickets={pr.tickets} states={ticketStates} />
         <span className="pr-num muted">#{pr.number}</span>
+        {hidden ? (
+          <button
+            className="link-button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onHide(false);
+            }}
+          >
+            Unhide
+          </button>
+        ) : (
+          <button
+            className="icon-button pr-hide"
+            title="Hide this PR"
+            aria-label={`Hide PR #${pr.number}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onHide(true);
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <EyeOffIcon />
+          </button>
+        )}
         {expanded && (
           <button
             className="close"
@@ -307,6 +389,17 @@ function LinearIcon() {
   return (
     <svg width="11" height="11" viewBox="0 0 100 100" aria-hidden fill="currentColor">
       <path d="M1.2 61.5c-.2-.9.9-1.5 1.6-.8l36.5 36.5c.7.7.1 1.8-.8 1.6C20 94.9 5.1 80 1.2 61.5ZM0 46.9c0 .4.1.7.4 1l51.7 51.7c.3.3.6.4 1 .4 2.3-.1 4.6-.4 6.8-.8.8-.2 1.1-1.1.5-1.7L2.5 39.6c-.6-.6-1.5-.3-1.7.5-.4 2.2-.7 4.5-.8 6.8Zm4.2-17.1c-.2.4-.1.9.2 1.2l64.6 64.6c.3.3.8.4 1.2.2 1.8-.8 3.5-1.7 5.1-2.7.6-.4.7-1.2.2-1.7L8.6 24.5c-.5-.5-1.3-.4-1.7.2-1 1.6-1.9 3.3-2.7 5.1Zm8.5-11.6c-.4-.4-.4-1 0-1.4C21.8 6.5 35.2 0 50 0c27.6 0 50 22.4 50 50 0 14.8-6.4 28.2-16.7 37.3-.4.4-1 .4-1.4 0L12.7 18.2Z" />
+    </svg>
+  );
+}
+
+function EyeOffIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+      <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+      <path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+      <line x1="2" x2="22" y1="2" y2="22" />
     </svg>
   );
 }

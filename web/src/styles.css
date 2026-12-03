@@ -292,6 +292,11 @@ a.ticket.blocked:hover { background: color-mix(in srgb, var(--red) 18%, var(--su
 .close { all: unset; cursor: pointer; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); font-size: 18px; line-height: 1; }
 .close:hover { background: var(--grey-bg); color: var(--text); }
 .close:focus-visible { outline: 2px solid var(--accent); }
+.pr-hide { width: 26px; height: 26px; opacity: 0; transition: opacity 0.12s; }
+.pr-row:hover .pr-hide, .pr-row:focus-within .pr-hide, .pr-hide:focus-visible { opacity: 1; }
+@media (hover: none) { .pr-hide { opacity: 1; } }
+.pr-row.is-hidden { opacity: 0.75; }
+.tabs .tab-secondary { margin-left: auto; }
 .pr-details { display: grid; gap: 4px; padding-top: 12px; margin-top: 2px; border-top: 1px dashed var(--border); animation: details-in 0.35s 0.12s both cubic-bezier(0.2, 0.8, 0.2, 1); }
 .detail-body { margin: 8px 0 0; color: var(--muted); }
 .summary { margin: 10px 0 4px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; }

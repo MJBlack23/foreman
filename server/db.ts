@@ -126,6 +126,13 @@ const MIGRATIONS: string[] = [
     ALTER TABLE idea_notes_new RENAME TO idea_notes;
     CREATE INDEX idea_notes_idea ON idea_notes (idea_id, at);
   `,
+  /* 5 */ `
+    -- PRs hidden from the PR page's tabs (shown under "Hidden" instead), by number.
+    CREATE TABLE hidden_prs (
+      number    INTEGER PRIMARY KEY,
+      hidden_at TEXT NOT NULL
+    );
+  `,
 ];
 
 /** node:sqlite warns that it's experimental on first load; that's noise for a local tool. */

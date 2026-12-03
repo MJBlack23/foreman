@@ -9,6 +9,7 @@ import { clusterRoutes, ClusterService, dashboardOrigins, macConfirm } from "./c
 import { loadArgoConfig, loadConfig } from "./config.ts";
 import { getSetting, importLegacy, openDb } from "./db.ts";
 import { ghToken, GitHub } from "./github.ts";
+import { HiddenPrsStore, hiddenPrRoutes } from "./hiddenPrs.ts";
 import { ideaRoutes, IdeasStore } from "./ideas.ts";
 import { FocusTracker } from "./focus.ts";
 import { sendNotification } from "./notify.ts";
@@ -27,7 +28,8 @@ const dashboardUrl = `http://localhost:${config.port}`;
 const gh = new GitHub(ghToken());
 const store = new SeenStore(db);
 const prefs = new PrefsStore(db);
-const poller = new Poller(gh, store, prefs, (n) => sendNotification(n, config.sound), dashboardUrl);
+const hiddenPrs = new HiddenPrsStore(db);
+const poller = new Poller(gh, store, prefs, (n) => sendNotification(n, config.sound), dashboardUrl, hiddenPrs);
 const argoConfig = loadArgoConfig(config.dataDir);
 const origins = dashboardOrigins(config.port, [Number(process.env.VITE_PORT ?? 5173)]);
 const nativeConfirm = process.env.ARGO_NATIVE_CONFIRM === "0" ? undefined : macConfirm;
@@ -159,6 +161,7 @@ app.post("/api/viewed", async (c) => {
 });
 
 clusterRoutes(app, cluster);
+hiddenPrRoutes(app, hiddenPrs, origins, () => poller.republish());
 nightShiftRoutes(app, nightShift, origins);
 ideaRoutes(app, ideas, origins);
 queueRoutes(app, queue, origins);

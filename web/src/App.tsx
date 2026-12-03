@@ -46,7 +46,7 @@ export function App() {
       <StatsBand merges={snapshot.merges} now={now} />
       <div className="layout">
         <div className="main-col">
-          <PrTabs prs={snapshot.prs} typicalMs={snapshot.typicalMs} now={now} ticketStates={queue?.ticketStates} />
+          <PrTabs prs={snapshot.prs} typicalMs={snapshot.typicalMs} now={now} ticketStates={queue?.ticketStates} hidden={snapshot.hiddenPrs} />
         </div>
         <RunsPanel runs={snapshot.myRuns} hidden={snapshot.myRunsHidden} typicalMs={snapshot.typicalMs} now={now} />
       </div>
@@ -54,7 +54,7 @@ export function App() {
     );
   }
 
-  const activeRuns = snapshot?.prs.filter((p) => p.run && isRunActive(p.run)).length ?? 0;
+  const activeRuns = snapshot?.prs.filter((p) => p.run && isRunActive(p.run) && !snapshot.hiddenPrs?.includes(p.number)).length ?? 0;
   useEffect(() => {
     if (route === "cluster" || route === "night-shift" || route === "ideas" || route === "queue") return;
     document.title = activeRuns ? `(${activeRuns} building) Foreman` : "Foreman";

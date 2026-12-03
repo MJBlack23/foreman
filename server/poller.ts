@@ -9,6 +9,7 @@ import { resolveTickets } from "../core/tickets.ts";
 import { buildMyRuns, buildPrViews, isDeployRun, myBranchRuns, pickFeatured } from "../core/view.ts";
 import { LIVE_JOBS_MIN_AGE_MS, PRS_EVERY_MS, REPO_NAME, REPO_OWNER, RUNS_EVERY_MS, STATS_DAYS, STATS_EVERY_MS } from "./config.ts";
 import type { GitHub } from "./github.ts";
+import type { HiddenPrsStore } from "./hiddenPrs.ts";
 import type { PrefsStore } from "./prefs.ts";
 import type { SeenStore } from "./store.ts";
 
@@ -47,6 +48,7 @@ export class Poller {
     private prefs: PrefsStore,
     private notify: (n: PlannedNotification) => void,
     private dashboardUrl: string,
+    private hiddenPrs?: HiddenPrsStore,
   ) {
     this.current = this.compute(Date.now()).snapshot;
   }
@@ -162,7 +164,9 @@ export class Poller {
     // Only notify from complete data, so a half-failed poll can't misfire.
     if (ok) {
       const unseen = diffUnseen(events, this.store.notifiedIds());
-      const plan = planNotifications(unseen, { startup: this.startupPending, dashboardUrl: this.dashboardUrl });
+      // Hidden PRs' events are marked notified without a notification, so unhiding doesn't replay them.
+      const hidden = new Set(this.hiddenPrs?.list());
+      const plan = planNotifications(unseen.filter((e) => !hidden.has(e.prNumber)), { startup: this.startupPending, dashboardUrl: this.dashboardUrl });
       for (const n of plan) this.notify(n);
       this.store.markNotified(unseen.map((e) => e.id));
       this.startupPending = false;
@@ -318,6 +322,8 @@ export class Poller {
       nowMs,
     );
     const viewed = this.store.viewedIds();
+    const hiddenPrs = this.hiddenPrs?.list() ?? [];
+    const hidden = new Set(hiddenPrs);
     const snapshot: Snapshot = {
       schema: SNAPSHOT_SCHEMA,
       prefs,
@@ -337,11 +343,12 @@ export class Poller {
       typicalMs: typicalDurationMs(this.runs),
       featured: pickFeatured(views),
       prs: views,
+      hiddenPrs,
       ...this.panelRuns(jobsByRun, prs, allowed),
       merges: this.merges
         ? { mergedAts: prefs.authors.flatMap((a) => this.merges!.byAuthor[a]), fetchedAt: this.merges.fetchedAt }
         : null,
-      events: events.map((e) => ({ ...e, isNew: !viewed.has(e.id) })),
+      events: events.map((e) => ({ ...e, isNew: !viewed.has(e.id) && !hidden.has(e.prNumber) })),
     };
     return { snapshot, events };
   }

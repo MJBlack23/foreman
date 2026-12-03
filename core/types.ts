@@ -218,7 +218,7 @@ export interface EventView extends WatchEvent {
  * Bump when the Snapshot shape changes. The page compares it with the server's
  * so a server started from older code shows a "restart" message, not a crash.
  */
-export const SNAPSHOT_SCHEMA = 9;
+export const SNAPSHOT_SCHEMA = 10;
 
 export type RateBucket = "core" | "search" | "graphql";
 export type RateLimits = Partial<Record<RateBucket, { remaining: number; limit: number; resetAt: string }>>;
@@ -245,6 +245,8 @@ export interface Snapshot {
   /** PR numbers shown as cards: active runs, else the most recent finished run. */
   featured: { prNumbers: number[]; mode: "active" | "last" | "none" };
   prs: PrView[];
+  /** PR numbers hidden from the PR tabs (saved on the server). Their events never notify and never count as new. */
+  hiddenPrs: number[];
   /** Services-build runs on my branches, newest first. */
   myRuns: RunSummary[];
   /** My runs left out of myRuns because they deployed nothing. */

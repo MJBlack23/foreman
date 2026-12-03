@@ -105,6 +105,7 @@ Everything the app remembers is in `foreman.db`, a SQLite database in the projec
 | `settings` | `prefs` (whose PRs to watch), `sound`, `port`, and a record of the one-time import |
 | `seen` | Event ids already notified (so a restart doesn't re-notify) and ids viewed in the page (others show "New"). Ids older than 7 days are pruned. |
 | `hidden_apps` | Apps hidden from the Cluster list |
+| `hidden_prs` | PRs hidden from the PR tabs, by number |
 | `cluster_actions` | Every sync and restart, with Argo's answer |
 | `night_shift_*` | Night Shift health checks, status polls and ticks (7 days) |
 | `ideas`, `idea_notes` | The Ideas board and each idea's notes |
@@ -121,6 +122,7 @@ On its first start the database imports the old JSON files from `~/Library/Appli
 - `server/`: Hono on 127.0.0.1. Every 60s it finds your PRs with a REST search (GitHub's search budget, 30 a minute), then fetches each changed PR's size, reviews, Linear linkback and checks over REST with ETags. Unchanged PRs cost nothing: a `304 Not Modified` doesn't count against the budget. Review decision is worked out from each reviewer's latest review, and the checks state from each check's latest run, since REST has neither. Every 30s it polls runs and active jobs the same way. Only the Queue's branch lookup uses GraphQL (one point a call), because GraphQL's budget is shared with `gh`, GitLens and every other tool signed in as you, and it has no free 304s. The poll bar's tooltip shows what's left in each budget, and a poll that would run a budget dry is skipped until it resets. GitHub is polled only while a Foreman page is focused (each page reports its focus to `POST /api/focus`), to stay under GitHub's rate limits: with no page focused the poller and the Queue's branch lookup pause, so merge and run-failure notifications wait until you look again. Linear polling and Blocked alerts keep running. It notifies through node-notifier (clicking a notification opens the GitHub URL) and falls back to `osascript`. State is pushed over SSE at `GET /api/events`.
 - `web/`: React + Vite page. It reads only from the server and never calls GitHub.
   - `/` shows a 90-day merge chart with a 7-day average and 24h / 7d / 30d totals, the PR cards (click one to expand it to full width with its summary and CI run), and the deploy-runs panel (a live hero for one run plus the list).
+  - Hide a PR with the eye button on its card: it leaves Open and Merged & closed for a Hidden tab (shown only while something is hidden) with Unhide, and its events stop notifying and counting as new. Hidden PR numbers are saved in the `hidden_prs` table.
   - `/notifications` (the bell) shows each event in detail. Events count as read after the page has been in view for a few seconds.
   - The Options menu in the top bar picks whose PRs to watch: mine (`author:@me`), claude[bot] (`author:app/claude`), or both. It's saved in the database and also filters notifications.
 
