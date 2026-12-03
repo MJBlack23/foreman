@@ -171,6 +171,11 @@ export class Poller {
   }
 
   private async refreshPrs() {
+    // Four searches; with the search budget nearly gone, keep the last PRs until it resets.
+    if (this.gh.budgetLow("search", 4)) {
+      console.warn("[poll] GitHub search budget nearly used up; keeping the last PRs until it resets");
+      return;
+    }
     // Search in whole hours; the exact 24h cut happens in compute().
     const since = new Date(Math.floor((Date.now() - EVENT_WINDOW_MS) / 3_600_000) * 3_600_000)
       .toISOString()
@@ -180,6 +185,7 @@ export class Poller {
       AUTHOR_KEYS.flatMap((a) => [this.gh.searchPrs(a, "is:open"), this.gh.searchPrs(a, `is:closed closed:>=${since}`)]),
     );
     this.prs = new Map(resolveTickets(lists.flat()).map((p) => [p.number, p]));
+    this.gh.keepOnly(new Set(this.prs.keys()));
   }
 
   /** Jobs only for runs matched to my PRs: active ones, and finished ones once. */
@@ -276,6 +282,8 @@ export class Poller {
   /** Every STATS_EVERY_MS: when my PRs merged over the last STATS_DAYS (+1 so local days are whole, +7 for the average). */
   private async refreshMergeStats() {
     if (this.merges && Date.now() - Date.parse(this.merges.fetchedAt) < STATS_EVERY_MS) return;
+    // Leave room in the search budget for the PR polls; try again next tick.
+    if (this.gh.budgetLow("search", 15)) return;
     // +7 days so the 7-day average is a full window from the chart's first day.
     const since = new Date(Date.now() - (STATS_DAYS + 7 + 1) * 86_400_000).toISOString().slice(0, 10);
     const [me, claude] = await Promise.all(AUTHOR_KEYS.map((a) => this.gh.mergedAtSince(a, since)));
@@ -325,7 +333,7 @@ export class Poller {
       polling: this.polling,
       paused: !this.active && !this.polling,
       lastError: this.lastError,
-      rateLimit: this.gh.rateLimit,
+      rateLimits: this.gh.rateLimits,
       typicalMs: typicalDurationMs(this.runs),
       featured: pickFeatured(views),
       prs: views,

@@ -218,7 +218,10 @@ export interface EventView extends WatchEvent {
  * Bump when the Snapshot shape changes. The page compares it with the server's
  * so a server started from older code shows a "restart" message, not a crash.
  */
-export const SNAPSHOT_SCHEMA = 8;
+export const SNAPSHOT_SCHEMA = 9;
+
+export type RateBucket = "core" | "search" | "graphql";
+export type RateLimits = Partial<Record<RateBucket, { remaining: number; limit: number; resetAt: string }>>;
 
 export interface Snapshot {
   schema: number;
@@ -236,8 +239,8 @@ export interface Snapshot {
   /** No Foreman page is focused, so GitHub polling is paused until one is. */
   paused: boolean;
   lastError: string | null;
-  /** GitHub REST core bucket (search and GraphQL have their own). */
-  rateLimit: { remaining: number; limit: number; resetAt: string } | null;
+  /** GitHub budgets as last seen: REST core, REST search, and GraphQL (shared with every tool signed in as me). */
+  rateLimits: RateLimits;
   typicalMs: number | null;
   /** PR numbers shown as cards: active runs, else the most recent finished run. */
   featured: { prNumbers: number[]; mode: "active" | "last" | "none" };

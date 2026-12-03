@@ -29,7 +29,9 @@ describe("Poller focus gating", () => {
   function poller() {
     const calls = { runs: 0 };
     const gh = {
-      rateLimit: null,
+      rateLimits: {},
+      budgetLow: () => false,
+      keepOnly: () => {},
       login: async () => "me",
       searchPrs: async () => [],
       mergedAtSince: async () => [],

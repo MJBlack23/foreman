@@ -1,8 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { Octokit } from "@octokit/rest";
-import { extractSummary } from "../core/pr.ts";
-import { attachedTickets, ticketHints } from "../core/tickets.ts";
-import type { AuthorKey, GhJob, GhPr, GhRun } from "../core/types.ts";
+import {
+  checksRollup,
+  mapLimit,
+  type RestCheckRun,
+  type RestCombinedStatus,
+  type RestComment,
+  type RestPull,
+  type RestReview,
+  type RestSearchItem,
+  restPr,
+} from "../core/ghRest.ts";
+import type { AuthorKey, ChecksState, GhJob, GhPr, GhRun, RateBucket, RateLimits } from "../core/types.ts";
 import { REPO_NAME, REPO_OWNER, WORKFLOW_FILE } from "./config.ts";
 
 /** Read the token from the gh CLI. Kept in memory only. */
@@ -14,15 +23,26 @@ export function ghToken(): string {
   }
 }
 
+/** PR details fetched at a time, per search. GitHub asks for modest concurrency. */
+const DETAIL_CONCURRENCY = 6;
+
 /**
  * Thin REST client that sends If-None-Match with the last ETag for each URL.
  * A 304 reuses the cached body and does not count against the rate limit.
+ *
+ * Almost everything is REST: GraphQL's budget is shared with every other tool
+ * signed in as me (gh, GitLens, …) and has no free 304s. Only the branch
+ * lookup, one point a call, still uses GraphQL.
  */
 export class GitHub {
   private octokit: Octokit;
   private cache = new Map<string, { etag: string; data: unknown }>();
-  /** REST core bucket only; search and GraphQL replies report other buckets. */
-  rateLimit: { remaining: number; limit: number; resetAt: string } | null = null;
+  /** Per PR: details as of its updated_at, so unchanged PRs cost no requests at all. */
+  private prDetails = new Map<number, { updatedAt: string; pr: Omit<GhPr, "checks">; headSha: string }>();
+  /** Finished check states by commit; unfinished ones are asked again each poll. */
+  private checksBySha = new Map<string, ChecksState>();
+  /** Last seen budget per bucket: core and search from REST headers, graphql from the query. */
+  rateLimits: RateLimits = {};
 
   constructor(token: string) {
     this.octokit = new Octokit({
@@ -71,16 +91,23 @@ export class GitHub {
   }
 
   private noteRateLimit(headers: Record<string, unknown> | undefined) {
-    if (headers?.["x-ratelimit-resource"] !== "core") return;
-    const remaining = headers["x-ratelimit-remaining"];
-    const limit = headers["x-ratelimit-limit"];
-    const reset = headers["x-ratelimit-reset"];
+    const bucket = headers?.["x-ratelimit-resource"];
+    if (bucket !== "core" && bucket !== "search") return;
+    const remaining = headers!["x-ratelimit-remaining"];
+    const limit = headers!["x-ratelimit-limit"];
+    const reset = headers!["x-ratelimit-reset"];
     if (remaining == null || limit == null || reset == null) return;
-    this.rateLimit = {
+    this.rateLimits[bucket] = {
       remaining: Number(remaining),
       limit: Number(limit),
       resetAt: new Date(Number(reset) * 1000).toISOString(),
     };
+  }
+
+  /** Whether `bucket` has fewer than `need` calls left before its reset. Unknown counts as fine. */
+  budgetLow(bucket: RateBucket, need: number): boolean {
+    const rl = this.rateLimits[bucket];
+    return !!rl && rl.remaining < need && Date.parse(rl.resetAt) > Date.now();
   }
 
   async login(): Promise<string> {
@@ -88,27 +115,94 @@ export class GitHub {
     return user.login;
   }
 
-  /** One author's PRs matching `query`, with reviews, labels and check state, in one GraphQL call. */
+  /**
+   * One author's PRs matching `query`: a REST search (its own 30-a-minute
+   * bucket), then details for the PRs that changed since last time. Details
+   * are conditional requests, so even those are usually free 304s.
+   */
   async searchPrs(author: AuthorKey, query: string): Promise<GhPr[]> {
-    const res = await this.octokit.graphql<{ search: { nodes: (GqlPr | Record<string, never>)[] } }>(PR_QUERY, {
+    const res = await this.get<{ items: RestSearchItem[] }>("GET /search/issues", {
       q: `repo:${REPO_OWNER}/${REPO_NAME} is:pr ${AUTHOR_QUERY[author]} ${query}`,
+      sort: "updated",
+      order: "desc",
+      per_page: 100,
     });
-    return res.search.nodes.filter((n): n is GqlPr => "number" in n).map((n) => toPr(n, author));
+    const items = res.items.filter((i) => i.pull_request);
+    return mapLimit(items, DETAIL_CONCURRENCY, (i) => this.prFromSearch(i, author));
   }
 
-  /** merged_at of every PR by `author` merged since `since` (YYYY-MM-DD), paging through search. */
+  private async prFromSearch(item: RestSearchItem, author: AuthorKey): Promise<GhPr> {
+    const repo = { owner: REPO_OWNER, repo: REPO_NAME };
+    let d = this.prDetails.get(item.number);
+    // Pushes, reviews, review requests, labels and comments all bump updated_at.
+    if (!d || d.updatedAt !== item.updated_at) {
+      const [pull, reviews, comments] = await Promise.all([
+        this.get<RestPull>("GET /repos/{owner}/{repo}/pulls/{pull_number}", { ...repo, pull_number: item.number }),
+        this.get<RestReview[]>("GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews", { ...repo, pull_number: item.number, per_page: 100 }),
+        item.comments
+          ? this.get<RestComment[]>("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...repo, issue_number: item.number, per_page: 2 })
+          : Promise.resolve([] as RestComment[]),
+      ]);
+      d = { updatedAt: item.updated_at, pr: restPr(item, pull, reviews, comments, author), headSha: pull.head.sha };
+      this.prDetails.set(item.number, d);
+    }
+    return { ...d.pr, checks: await this.checks(d.headSha, item.state === "open") };
+  }
+
+  /**
+   * The head commit's rollup. Open PRs ask every poll, so a re-run shows up
+   * (conditional requests: free while nothing changed); closed ones ask once.
+   */
+  private async checks(sha: string, open: boolean): Promise<ChecksState> {
+    if (!open && this.checksBySha.has(sha)) return this.checksBySha.get(sha)!;
+    const repo = { owner: REPO_OWNER, repo: REPO_NAME, ref: sha };
+    const [runs, status] = await Promise.all([this.checkRuns(sha), this.get<RestCombinedStatus>("GET /repos/{owner}/{repo}/commits/{ref}/status", repo)]);
+    const state = checksRollup(runs, status);
+    this.checksBySha.set(sha, state);
+    return state;
+  }
+
+  private async checkRuns(sha: string): Promise<RestCheckRun[]> {
+    const out: RestCheckRun[] = [];
+    for (let page = 1; page <= 5; page++) {
+      const res = await this.get<{ total_count: number; check_runs: RestCheckRun[] }>("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
+        owner: REPO_OWNER,
+        repo: REPO_NAME,
+        ref: sha,
+        per_page: 100,
+        page,
+      });
+      out.push(...res.check_runs);
+      if (out.length >= res.total_count || res.check_runs.length < 100) break;
+    }
+    return out;
+  }
+
+  /** merged_at of every PR by `author` merged since `since` (YYYY-MM-DD), paging through REST search (1,000 results at most). */
   async mergedAtSince(author: AuthorKey, since: string, cap = 1000): Promise<string[]> {
     const out: string[] = [];
-    let after: string | null = null;
-    do {
-      const res: MergedPage = await this.octokit.graphql<MergedPage>(MERGED_QUERY, {
+    for (let page = 1; out.length < cap; page++) {
+      const res = await this.get<{ total_count: number; items: RestSearchItem[] }>("GET /search/issues", {
         q: `repo:${REPO_OWNER}/${REPO_NAME} is:pr is:merged ${AUTHOR_QUERY[author]} merged:>=${since}`,
-        after,
+        sort: "created",
+        order: "desc",
+        per_page: 100,
+        page,
       });
-      for (const n of res.search.nodes) if (n.mergedAt) out.push(n.mergedAt);
-      after = res.search.pageInfo.hasNextPage ? res.search.pageInfo.endCursor : null;
-    } while (after && out.length < cap);
+      for (const i of res.items) if (i.pull_request?.merged_at) out.push(i.pull_request.merged_at);
+      if (res.items.length < 100 || page * 100 >= Math.min(res.total_count, cap)) break;
+    }
     return out;
+  }
+
+  /** Forget PR details and check states for PRs no longer shown, so the caches don't grow forever. */
+  keepOnly(numbers: Set<number>) {
+    const shas = new Set<string>();
+    for (const [n, d] of this.prDetails) {
+      if (numbers.has(n)) shas.add(d.headSha);
+      else this.prDetails.delete(n);
+    }
+    for (const sha of this.checksBySha.keys()) if (!shas.has(sha)) this.checksBySha.delete(sha);
   }
 
   /**
@@ -118,16 +212,18 @@ export class GitHub {
   async branchesMatching(terms: string[]): Promise<Map<string, { name: string; url: string; committedAt: string | null }[]>> {
     const out = new Map<string, { name: string; url: string; committedAt: string | null }[]>();
     if (!terms.length) return out;
+    if (this.budgetLow("graphql", 50)) throw new Error(`GraphQL budget nearly used up until ${this.rateLimits.graphql!.resetAt}; skipping the branch lookup`);
     const fields = terms
       .map((_, i) => `b${i}: refs(refPrefix: "refs/heads/", query: $t${i}, first: 10) { nodes { name target { ... on Commit { committedDate } } } }`)
       .join("\n");
     const vars = terms.map((_, i) => `$t${i}: String!`).join(", ");
-    const query = `query(${vars}) { repository(owner: "${REPO_OWNER}", name: "${REPO_NAME}") { ${fields} } }`;
+    const query = `query(${vars}) { rateLimit { remaining limit resetAt } repository(owner: "${REPO_OWNER}", name: "${REPO_NAME}") { ${fields} } }`;
     type Refs = { nodes: { name: string; target: { committedDate?: string } | null }[] };
-    const res = await this.octokit.graphql<{ repository: Record<string, Refs> }>(
+    const res = await this.octokit.graphql<{ rateLimit: RateLimits["graphql"]; repository: Record<string, Refs> }>(
       query,
       Object.fromEntries(terms.map((t, i) => [`t${i}`, t])),
     );
+    if (res.rateLimit) this.rateLimits.graphql = res.rateLimit;
     terms.forEach((t, i) => {
       const nodes = res.repository[`b${i}`]?.nodes ?? [];
       out.set(
@@ -161,116 +257,8 @@ export class GitHub {
   }
 }
 
-const PR_QUERY = /* GraphQL */ `
-  query ($q: String!) {
-    search(query: $q, type: ISSUE, first: 100) {
-      nodes {
-        ... on PullRequest {
-          number
-          title
-          url
-          body
-          state
-          isDraft
-          createdAt
-          updatedAt
-          mergedAt
-          closedAt
-          headRefName
-          baseRefName
-          additions
-          deletions
-          changedFiles
-          comments { totalCount }
-          labels(first: 30) { nodes { name } }
-          reviewDecision
-          comments_first: comments(first: 2) { nodes { author { login } body } }
-          latestOpinionatedReviews(first: 20) { nodes { state author { login } } }
-          reviewRequests(first: 20) {
-            nodes { requestedReviewer { ... on User { login } ... on Team { name } ... on Bot { login } } }
-          }
-          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-        }
-      }
-    }
-  }
-`;
-
 /** Search qualifier per author. The Claude GitHub app's PRs are authored by claude[bot]. */
 const AUTHOR_QUERY: Record<AuthorKey, string> = { me: "author:@me", claude: "author:app/claude" };
-
-const MERGED_QUERY = /* GraphQL */ `
-  query ($q: String!, $after: String) {
-    search(query: $q, type: ISSUE, first: 100, after: $after) {
-      pageInfo { hasNextPage endCursor }
-      nodes { ... on PullRequest { mergedAt } }
-    }
-  }
-`;
-
-interface MergedPage {
-  search: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { mergedAt?: string | null }[] };
-}
-
-interface GqlPr {
-  number: number;
-  title: string;
-  body: string;
-  url: string;
-  state: "OPEN" | "CLOSED" | "MERGED";
-  isDraft: boolean;
-  createdAt: string;
-  updatedAt: string;
-  mergedAt: string | null;
-  closedAt: string | null;
-  headRefName: string;
-  baseRefName: string;
-  additions: number;
-  deletions: number;
-  changedFiles: number;
-  comments: { totalCount: number };
-  labels: { nodes: { name: string }[] };
-  reviewDecision: GhPr["reviewDecision"];
-  comments_first: { nodes: { author: { login: string } | null; body: string }[] };
-  latestOpinionatedReviews: { nodes: { state: string; author: { login: string } | null }[] };
-  reviewRequests: { nodes: { requestedReviewer: { login?: string; name?: string } | null }[] };
-  commits: { nodes: { commit: { statusCheckRollup: { state: GhPr["checks"] } | null } }[] };
-}
-
-function toPr(n: GqlPr, author: AuthorKey): GhPr {
-  return {
-    number: n.number,
-    author,
-    // Linear's GitHub integration posts a linkback comment, first or second on the PR.
-    tickets: attachedTickets(
-      n.comments_first.nodes.filter((c) => /linear/i.test(c.author?.login ?? "")).map((c) => c.body),
-      n.body,
-    ),
-    ticketHints: ticketHints(n.title, n.headRefName),
-    title: n.title,
-    htmlUrl: n.url,
-    headRef: n.headRefName,
-    baseRef: n.baseRefName,
-    state: n.state === "OPEN" ? "open" : "closed",
-    isDraft: n.isDraft,
-    createdAt: n.createdAt,
-    mergedAt: n.mergedAt,
-    closedAt: n.closedAt,
-    updatedAt: n.updatedAt,
-    labels: n.labels.nodes.map((l) => l.name),
-    additions: n.additions,
-    deletions: n.deletions,
-    changedFiles: n.changedFiles,
-    comments: n.comments.totalCount,
-    reviewDecision: n.reviewDecision,
-    reviews: n.latestOpinionatedReviews.nodes.map((r) => ({ login: r.author?.login ?? "ghost", state: r.state })),
-    requestedReviewers: n.reviewRequests.nodes
-      .map((r) => r.requestedReviewer?.login ?? r.requestedReviewer?.name)
-      .filter((x): x is string => !!x),
-    checks: n.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
-    summary: extractSummary(n.body),
-  };
-}
 
 interface RawRun {
   id: number;

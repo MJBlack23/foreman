@@ -1,8 +1,15 @@
 import { useState } from "react";
 import { pollProgress } from "../../core/poll.ts";
-import type { Snapshot } from "../../core/types.ts";
+import type { RateBucket, Snapshot } from "../../core/types.ts";
 import { useNow } from "./hooks.ts";
 import { hhmm } from "./ui.tsx";
+
+/** GraphQL is shared with gh, GitLens and every other tool signed in as me; Foreman only uses it for branch lookups. */
+const BUCKETS: [RateBucket, string][] = [
+  ["core", "REST"],
+  ["search", "Search"],
+  ["graphql", "GraphQL (shared)"],
+];
 
 /**
  * One line in the top bar: a bar that fills toward the next PR fetch, then a
@@ -15,7 +22,7 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
   const failed = !connected || !!snapshot?.lastError;
   const progress = busy ? 1 : pollProgress(snapshot?.prPolledAt ?? null, snapshot?.nextPrPollAt ?? null, now);
   const secsLeft = snapshot?.nextPrPollAt ? Math.max(0, Math.round((Date.parse(snapshot.nextPrPollAt) - now) / 1000)) : null;
-  const rl = snapshot?.rateLimit;
+  const limits = snapshot?.rateLimits ?? {};
 
   const refresh = async () => {
     if (busy || !connected) return;
@@ -49,10 +56,17 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
         <span className="poll-tip" id="poll-tip" role="tooltip">
           {!connected && <span className="poll-tip-row bad">Disconnected from the dashboard server</span>}
           {snapshot?.lastError && <span className="poll-tip-row bad">GitHub poll failed: {snapshot.lastError}</span>}
-          {rl ? (
-            <span className="poll-tip-row">
-              API {rl.remaining.toLocaleString()}/{rl.limit.toLocaleString()} · resets {hhmm(rl.resetAt)}
-            </span>
+          {BUCKETS.some(([b]) => limits[b]) ? (
+            BUCKETS.map(([b, label]) => {
+              const rl = limits[b];
+              if (!rl) return null;
+              const low = rl.remaining < rl.limit * 0.1;
+              return (
+                <span key={b} className={`poll-tip-row ${low ? "bad" : ""}`}>
+                  {label} {rl.remaining.toLocaleString()}/{rl.limit.toLocaleString()} left · resets {hhmm(rl.resetAt)}
+                </span>
+              );
+            })
           ) : (
             <span className="poll-tip-row">API budget not known yet</span>
           )}
