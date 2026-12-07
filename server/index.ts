@@ -5,9 +5,9 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { clusterRoutes, ClusterService, dashboardOrigins, macConfirm } from "./cluster.ts";
+import { clusterRoutes, ClusterService, dashboardOrigins, macConfirm, originAllowed } from "./cluster.ts";
 import { loadArgoConfig, loadConfig } from "./config.ts";
-import { getSetting, importLegacy, openDb } from "./db.ts";
+import { getSetting, importLegacy, openDb, setSetting } from "./db.ts";
 import { ghToken, GitHub } from "./github.ts";
 import { HiddenPrsStore, hiddenPrRoutes } from "./hiddenPrs.ts";
 import { ideaRoutes, IdeasStore } from "./ideas.ts";
@@ -25,7 +25,12 @@ const imported = importLegacy(db, config.dataDir);
 if (imported) console.log(`[db] imported ${imported.join(", ")} from ${config.dataDir} (the files are left in place)`);
 const webDir = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "web");
 const dashboardUrl = `http://localhost:${config.port}`;
-const gh = new GitHub(ghToken());
+const gh = new GitHub(ghToken(), {
+  load: () => getSetting<{ until: number; strikes: number }>(db, "githubCooldown"),
+  save: (v) => setSetting(db, "githubCooldown", v),
+});
+// The manual kill switch, read before anything snapshots it.
+gh.enabled = getSetting<boolean>(db, "githubPolling") ?? true;
 const store = new SeenStore(db);
 const prefs = new PrefsStore(db);
 const hiddenPrs = new HiddenPrsStore(db);
@@ -34,21 +39,22 @@ const argoConfig = loadArgoConfig(config.dataDir);
 const origins = dashboardOrigins(config.port, [Number(process.env.VITE_PORT ?? 5173)]);
 const nativeConfirm = process.env.ARGO_NATIVE_CONFIRM === "0" ? undefined : macConfirm;
 const ideas = new IdeasStore(db);
-// GitHub polling only runs while a Foreman page is focused, to stay under GitHub's rate limits.
+// GitHub polling only runs while a Foreman page is focused and the kill switch is on, to stay under GitHub's rate limits.
 const focus = new FocusTracker();
+const githubLive = () => gh.enabled && focus.active;
 const queue = new QueueWatcher({
   apiKey: loadLinearKey(),
   prs: () => poller.snapshot().prs,
   branchesMatching: (terms) => gh.branchesMatching(terms),
-  githubActive: () => focus.active,
+  githubActive: githubLive,
   seen: store,
   notify: (n) => sendNotification(n, config.sound),
   dashboardUrl,
 });
 focus.subscribe((active) => {
-  console.log(`[focus] ${active ? "page focused: GitHub polling on" : "no page focused: GitHub polling paused"}`);
-  poller.setActive(active);
-  if (active) void queue.refreshBranches();
+  console.log(`[focus] ${active ? "page focused" : "no page focused"}: GitHub polling ${githubLive() ? "on" : "paused"}`);
+  poller.setActive(githubLive());
+  if (githubLive()) void queue.refreshBranches();
 });
 // A new or closed PR moves issues in or out of the queue without waiting for Linear.
 poller.subscribe(() => queue.republish());
@@ -141,7 +147,24 @@ app.post("/api/focus", async (c) => {
   return c.json({ active: focus.active });
 });
 
+/** The GitHub kill switch: { on: false } stops every GitHub call until it's turned back on. Saved across restarts. */
+app.post("/api/github", async (c) => {
+  if (!originAllowed(c.req.header("origin"), c.req.header("content-type"), origins)) {
+    return c.json({ error: "Forbidden: this must come from the dashboard page." }, 403);
+  }
+  const body = (await c.req.json().catch(() => null)) as { on?: unknown } | null;
+  if (typeof body?.on !== "boolean") return c.json({ error: "Send { on: boolean }." }, 400);
+  gh.enabled = body.on;
+  setSetting(db, "githubPolling", body.on);
+  console.log(`[github] polling switched ${body.on ? "on" : "off"} from the page`);
+  poller.setActive(githubLive());
+  poller.republish();
+  if (githubLive()) void queue.refreshBranches();
+  return c.json({ on: gh.enabled });
+});
+
 app.post("/api/refresh", async (c) => {
+  if (!gh.enabled) return c.json({ ok: false, lastError: "GitHub polling is switched off" }, 409);
   await poller.refreshNow();
   return c.json({ ok: true, lastError: poller.snapshot().lastError });
 });

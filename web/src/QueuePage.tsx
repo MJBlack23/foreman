@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useState } from "react";
 import { formatAgo } from "../../core/pr.ts";
-import { groupLane, LANES, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState } from "../../core/queue.ts";
+import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink } from "./router.tsx";
 import { Ext, shortDate } from "./ui.tsx";
@@ -87,20 +87,16 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
     }
   };
 
-  const famToggle = (lane: string, parentId: string, count: number): Toggle => {
-    const key = `${lane}:${parentId}`;
-    return { collapsed: collapsed.has(key), count, parentId, onToggle: () => collapsed.toggle(key) };
-  };
-
   const hasProject = state.items.some((i) => i.via === "project");
   const shown = state.items.filter((i) => via === "all" || i.via === via);
   const busy = refreshing || state.polling;
+  const board = buildBoard(shown);
 
   return (
     <div className="queue">
       <div className="cluster-head">
         <h1 className="ns-title">Queue</h1>
-        <span className="pill grey">{shown.length} without a PR</span>
+        <span className="pill grey">{shown.filter((i) => !i.openPr).length} without a PR</span>
         <span className="muted small">
           {state.polledAt ? `Linear checked ${formatAgo(state.polledAt, now)}` : "Checking Linear…"}
           {state.withPr > 0 && (
@@ -120,28 +116,6 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
       </div>
 
       {state.error && <div className="banner">Linear poll failed: {state.error}</div>}
-
-      {state.blocked.length > 0 && (
-        <div className="banner warn blocked-banner" role="status">
-          <strong>
-            {state.blocked.length === 1 ? "1 ticket is" : `${state.blocked.length} tickets are`} blocked, waiting on you
-          </strong>
-          <ul>
-            {state.blocked.map((b) => (
-              <li key={b.id}>
-                <a href={b.url} target="_blank" rel="noreferrer">
-                  {b.id}
-                </a>
-                <span className="blocked-title">{b.title}</span>
-                <span className="muted small">
-                  {b.state}
-                  {b.hasPr ? " · has a PR" : ""}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       {hasProject && (
         <div className="queue-filter" role="group" aria-label="Show">
@@ -166,87 +140,64 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
         </div>
       )}
 
-      {LANES.map((lane) => {
-        const items = shown.filter((i) => i.lane === lane.id);
-        if (!items.length) return null;
-        return (
-          <section key={lane.id} className={`queue-lane lane-${lane.id}`} aria-labelledby={`lane-${lane.id}`}>
-            <div className="queue-lane-head">
-              <h2 id={`lane-${lane.id}`}>{lane.title}</h2>
-              <span className="muted small">
-                {items.length} · {lane.hint}
-              </span>
+      {board.lanes.length > 0 && (
+        <div className="kanban" style={{ "--cols": board.columns.length } as CSSProperties}>
+          {board.columns.map((c) => (
+            <div key={c.name} className="kanban-col-head" role="columnheader">
+              <span className="queue-state-dot" style={{ background: c.color }} aria-hidden />
+              {c.name}
+              <span className="muted small">{board.lanes.reduce((n, l) => n + l.cells[board.columns.indexOf(c)]!.length, 0)}</span>
             </div>
-            <ul className="queue-list">
-              {groupLane(items).map((g) => {
-                const base = g.project ? 1 : 0;
-                const row = (i: QueueItem, depth: number, toggle?: Toggle) => (
-                  <QueueRow
-                    key={i.id}
-                    item={i}
-                    depth={depth}
-                    toggle={toggle}
-                    now={now}
-                    sending={sending.has(i.id)}
-                    onCopyBranch={(b) => copy(b, `Copied ${b}`)}
-                    onSend={() => sendToNightShift(i)}
-                  />
-                );
-                return (
-                  <Fragment key={g.project?.url ?? "none"}>
-                    {g.project && (
-                      <li className="queue-group-head">
-                        <ProjectIcon />
-                        <Ext href={g.project.url}>{g.project.name}</Ext>
-                        <span className="muted small">{g.count}</span>
-                      </li>
-                    )}
-                    {g.entries.map((e) =>
-                      e.kind === "item" ? (
-                        row(e.item, base)
-                      ) : (
-                        <Fragment key={`fam-${e.parent.id}`}>
-                          {e.head ? (
-                            row(e.head, base, famToggle(lane.id, e.parent.id, e.children.length))
-                          ) : (
-                            <li className="queue-parent-head" style={depthStyle(base)}>
-                              <Chevron {...famToggle(lane.id, e.parent.id, e.children.length)} />
-                              <span className="muted small">Sub-issues of</span>
-                              <Ext href={e.parent.url} className="queue-id">
-                                {e.parent.id}
-                              </Ext>
-                              <Ext href={e.parent.url} className="queue-parent-title">
-                                {e.parent.title}
-                              </Ext>
-                              {e.parent.state && <span className="muted small">{e.parent.state}</span>}
-                            </li>
-                          )}
-                          {!collapsed.has(`${lane.id}:${e.parent.id}`) && e.children.map((c) => row(c, base + 1))}
-                        </Fragment>
-                      ),
-                    )}
-                  </Fragment>
-                );
-              })}
-            </ul>
-          </section>
-        );
-      })}
+          ))}
+          {board.lanes.map((lane) => {
+            const key = `lane:${lane.project?.url ?? "none"}`;
+            const folded = collapsed.has(key);
+            return (
+              <Fragment key={key}>
+                <div className="kanban-lane-head">
+                  <button
+                    className={`queue-fold ${folded ? "collapsed" : ""}`}
+                    onClick={() => collapsed.toggle(key)}
+                    aria-expanded={!folded}
+                    aria-label={`${folded ? "Show" : "Hide"} ${lane.project?.name ?? "issues with no project"}`}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+                  <ProjectIcon />
+                  {lane.project ? <Ext href={lane.project.url}>{lane.project.name}</Ext> : <span>No project</span>}
+                  <span className="muted small">{lane.count}</span>
+                  {lane.project?.status && <span className="pill grey">{lane.project.status.name}</span>}
+                </div>
+                {!folded &&
+                  lane.cells.map((cell, n) => (
+                    <ul key={board.columns[n]!.name} className="kanban-cell" aria-label={`${lane.project?.name ?? "No project"}, ${board.columns[n]!.name}`}>
+                      {cell.map((i) => (
+                        <QueueCard
+                          key={i.id}
+                          item={i}
+                          now={now}
+                          sending={sending.has(i.id)}
+                          onCopyBranch={(b) => copy(b, `Copied ${b}`)}
+                          onSend={() => sendToNightShift(i)}
+                        />
+                      ))}
+                    </ul>
+                  ))}
+              </Fragment>
+            );
+          })}
+        </div>
+      )}
       <Toasts items={toasts.items} onDismiss={toasts.dismiss} />
     </div>
   );
 }
 
-interface Toggle {
-  collapsed: boolean;
-  count: number;
-  parentId: string;
-  onToggle: () => void;
-}
-
 const COLLAPSED_KEY = "foreman.queue.collapsed";
 
-/** Which parents are folded, per lane ("blocked:PLAT-2104"). Kept in this browser only. */
+/** Which swim lanes are folded ("lane:<project url>"). Kept in this browser only. */
 function useCollapsed() {
   const [set, setSet] = useState<Set<string>>(() => {
     try {
@@ -268,27 +219,6 @@ function useCollapsed() {
     });
   return { has: (key: string) => set.has(key), toggle };
 }
-
-/** The fold button on a parent: a chevron, plus the hidden count while folded. */
-function Chevron({ collapsed, count, parentId, onToggle }: Toggle) {
-  return (
-    <button
-      className={`queue-fold ${collapsed ? "collapsed" : ""}`}
-      onClick={onToggle}
-      aria-expanded={!collapsed}
-      aria-label={`${collapsed ? "Show" : "Hide"} ${count} sub-issue${count === 1 ? "" : "s"} of ${parentId}`}
-      title={collapsed ? `Show ${count} sub-issue${count === 1 ? "" : "s"}` : "Hide sub-issues"}
-    >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d="m6 9 6 6 6-6" />
-      </svg>
-      {collapsed && <span className="queue-fold-count">{count}</span>}
-    </button>
-  );
-}
-
-/** Rows step right by this much per level (project, then parent). */
-const depthStyle = (depth: number): CSSProperties | undefined => (depth ? ({ "--depth": depth } as CSSProperties) : undefined);
 
 function CopyIcon() {
   return (
@@ -315,19 +245,14 @@ function ProjectIcon() {
   );
 }
 
-function QueueRow({
+function QueueCard({
   item: i,
-  depth,
-  toggle,
   now,
   sending,
   onCopyBranch,
   onSend,
 }: {
   item: QueueItem;
-  depth: number;
-  /** Set when this row is a parent with sub-issues below it. */
-  toggle?: Toggle;
   now: number;
   sending: boolean;
   onCopyBranch: (b: string) => void;
@@ -338,50 +263,51 @@ function QueueRow({
   const branch = i.branch?.name ?? i.branchName;
   const overdue = i.dueDate && Date.parse(i.dueDate) < now;
   return (
-    <li className={`queue-row ${i.stale ? "stale" : ""} ${depth > 0 ? "nested" : ""}`} style={depthStyle(depth)}>
-      <div className="queue-main">
-        <div className="queue-title-line">
-          {toggle && <Chevron {...toggle} />}
-          <Ext href={i.url} className="queue-id">
-            {i.id}
-          </Ext>
-          <Ext href={i.url} className="queue-title">
-            {i.title}
-          </Ext>
-        </div>
-        <div className="queue-meta small">
-          <span className="queue-state">
-            <span className="queue-state-dot" style={{ background: i.state.color }} aria-hidden />
-            {i.state.name}
-          </span>
-          {prio && <span className={`pill ${prio.tone}`}>{prio.text}</span>}
-          {i.stale && <span className="pill warn" title="Started a while ago with no branch or PR">Stale</span>}
-          {i.estimate != null && <span className="muted">{i.estimate} pt</span>}
-          <span className="muted">
-            {i.startedAt ? `started ${formatAgo(i.startedAt, now)}` : `created ${formatAgo(i.createdAt, now)}`}
-          </span>
-          {i.dueDate && <span className={overdue ? "fail-text" : "muted"}>due {shortDate(i.dueDate)}</span>}
-          {i.via === "project" && <span className="pill info">{i.assignee ? i.assignee.name : "Unassigned"}</span>}
-          {i.branch && (
-            <Ext href={i.branch.url} className="queue-branch">
-              <code>{i.branch.name}</code>
-              {i.branch.committedAt && <span className="muted"> · pushed {formatAgo(i.branch.committedAt, now)}</span>}
-            </Ext>
-          )}
-          {i.donePrs.length > 0 && (
-            <span className="muted" title={i.donePrs.map((p) => `#${p.number ?? "?"} ${p.status}`).join(", ")}>
-              {i.donePrs.length} earlier PR{i.donePrs.length > 1 ? "s" : ""} {i.donePrs.every((p) => p.status === "merged") ? "merged" : "closed"}
-            </span>
-          )}
-        </div>
+    <li className={`kanban-card ${i.stale ? "stale" : ""} ${i.branch ? "pushed" : ""} ${isBlockedState(i.state) ? "blocked" : ""}`}>
+      <div className="kanban-card-top">
+        <Ext href={i.url} className="queue-id">
+          {i.id}
+        </Ext>
+        {prio && <span className={`pill ${prio.tone}`}>{prio.text}</span>}
+        {i.stale && <span className="pill warn" title="Started a while ago with no branch or PR">Stale</span>}
+        {i.estimate != null && <span className="muted small">{i.estimate} pt</span>}
       </div>
-      <div className="queue-actions">
+      <Ext href={i.url} className="kanban-title">
+        {i.title}
+      </Ext>
+      {i.parent && (
+        <Ext href={i.parent.url} className="kanban-parent small" title={i.parent.title}>
+          ↳ {i.parent.id} {i.parent.title}
+        </Ext>
+      )}
+      <div className="queue-meta small">
+        <span className="muted">{i.startedAt ? `started ${formatAgo(i.startedAt, now)}` : `created ${formatAgo(i.createdAt, now)}`}</span>
+        {i.dueDate && <span className={overdue ? "fail-text" : "muted"}>due {shortDate(i.dueDate)}</span>}
+        {i.via === "project" && <span className="pill info">{i.assignee ? i.assignee.name : "Unassigned"}</span>}
+        {i.donePrs.length > 0 && (
+          <span className="muted" title={i.donePrs.map((p) => `#${p.number ?? "?"} ${p.status}`).join(", ")}>
+            {i.donePrs.length} earlier PR{i.donePrs.length > 1 ? "s" : ""} {i.donePrs.every((p) => p.status === "merged") ? "merged" : "closed"}
+          </span>
+        )}
+      </div>
+      {i.openPr && (
+        <span className="small">
+          {i.openPr.url ? <Ext href={i.openPr.url}>PR #{i.openPr.number}</Ext> : "Has an open PR"}
+        </span>
+      )}
+      {i.branch && !i.openPr && (
+        <Ext href={i.branch.url} className="queue-branch small" title="Branch pushed, no PR yet">
+          <code>{i.branch.name}</code>
+          {i.branch.committedAt && <span className="muted"> · pushed {formatAgo(i.branch.committedAt, now)}</span>}
+        </Ext>
+      )}
+      <div className="kanban-actions">
         {branch && (
           <button className="icon-btn" onClick={() => onCopyBranch(branch)} title={`Copy branch name: ${branch}`} aria-label={`Copy branch name ${branch}`}>
             <CopyIcon />
           </button>
         )}
-        {ready ? (
+        {i.openPr ? null : ready ? (
           <span className="ns-ready" title={`Has the ${NIGHT_SHIFT_LABEL} label in Linear`}>
             <PlaneIcon /> With Night-Shift
           </span>

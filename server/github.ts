@@ -3,6 +3,7 @@ import { Octokit } from "@octokit/rest";
 import {
   checksRollup,
   mapLimit,
+  rateLimitWait,
   type RestCheckRun,
   type RestCombinedStatus,
   type RestComment,
@@ -43,8 +44,22 @@ export class GitHub {
   private checksBySha = new Map<string, ChecksState>();
   /** Last seen budget per bucket: core and search from REST headers, graphql from the query. */
   rateLimits: RateLimits = {};
+  /** No GitHub calls before this (ms), after GitHub said slow down. Saved, so a restart doesn't retry early. */
+  private cooldownUntil = 0;
+  /** Rate-limit errors in a row, for the exponential backoff. */
+  private strikes = 0;
+  /** The manual kill switch: off, no call reaches GitHub at all. */
+  enabled = true;
 
-  constructor(token: string) {
+  constructor(
+    token: string,
+    private cooldownStore?: { load(): { until: number; strikes: number } | undefined; save(v: { until: number; strikes: number }): void },
+  ) {
+    const saved = cooldownStore?.load();
+    if (saved) {
+      this.cooldownUntil = saved.until;
+      this.strikes = saved.strikes;
+    }
     this.octokit = new Octokit({
       auth: token,
       userAgent: "foreman",
@@ -64,7 +79,36 @@ export class GitHub {
     });
   }
 
+  /** When GitHub's rate-limit pause ends, or null when there's none. */
+  get cooldownEndsAt(): string | null {
+    return Date.now() < this.cooldownUntil ? new Date(this.cooldownUntil).toISOString() : null;
+  }
+
+  /** Throws instead of calling GitHub while switched off or in a rate-limit cooldown. */
+  private checkCooldown() {
+    if (!this.enabled) throw new Error("GitHub polling is switched off");
+    if (Date.now() < this.cooldownUntil) throw new Error(cooldownMessage(this.cooldownUntil));
+  }
+
+  /** Starts (or lengthens) the cooldown when `e` is a rate limit; returns the error to throw. */
+  private onError(e: unknown): unknown {
+    const wait = rateLimitWait(e, this.strikes, Date.now());
+    if (wait == null) return e;
+    this.strikes++;
+    this.cooldownUntil = Date.now() + wait;
+    this.cooldownStore?.save({ until: this.cooldownUntil, strikes: this.strikes });
+    console.warn(`[github] rate limited (${(e as Error).message.split(".")[0]}); pausing GitHub calls until ${new Date(this.cooldownUntil).toLocaleTimeString()}`);
+    return new Error(cooldownMessage(this.cooldownUntil));
+  }
+
+  private onSuccess() {
+    if (!this.strikes) return;
+    this.strikes = 0;
+    this.cooldownStore?.save({ until: 0, strikes: 0 });
+  }
+
   async get<T>(route: string, params: Record<string, unknown> = {}): Promise<T> {
+    this.checkCooldown();
     const key = route + JSON.stringify(params);
     const cached = this.cache.get(key);
     try {
@@ -75,14 +119,16 @@ export class GitHub {
       this.noteRateLimit(res.headers);
       const etag = res.headers.etag;
       if (etag) this.cache.set(key, { etag, data: res.data });
+      this.onSuccess();
       return res.data as T;
     } catch (e) {
       const err = e as { status?: number; response?: { headers?: Record<string, string> } };
       if (err.status === 304 && cached) {
         this.noteRateLimit(err.response?.headers);
+        this.onSuccess();
         return cached.data as T;
       }
-      throw e;
+      throw this.onError(e);
     }
   }
 
@@ -212,6 +258,7 @@ export class GitHub {
   async branchesMatching(terms: string[]): Promise<Map<string, { name: string; url: string; committedAt: string | null }[]>> {
     const out = new Map<string, { name: string; url: string; committedAt: string | null }[]>();
     if (!terms.length) return out;
+    this.checkCooldown();
     if (this.budgetLow("graphql", 50)) throw new Error(`GraphQL budget nearly used up until ${this.rateLimits.graphql!.resetAt}; skipping the branch lookup`);
     const fields = terms
       .map((_, i) => `b${i}: refs(refPrefix: "refs/heads/", query: $t${i}, first: 10) { nodes { name target { ... on Commit { committedDate } } } }`)
@@ -219,10 +266,13 @@ export class GitHub {
     const vars = terms.map((_, i) => `$t${i}: String!`).join(", ");
     const query = `query(${vars}) { rateLimit { remaining limit resetAt } repository(owner: "${REPO_OWNER}", name: "${REPO_NAME}") { ${fields} } }`;
     type Refs = { nodes: { name: string; target: { committedDate?: string } | null }[] };
-    const res = await this.octokit.graphql<{ rateLimit: RateLimits["graphql"]; repository: Record<string, Refs> }>(
-      query,
-      Object.fromEntries(terms.map((t, i) => [`t${i}`, t])),
-    );
+    let res: { rateLimit: RateLimits["graphql"]; repository: Record<string, Refs> };
+    try {
+      res = await this.octokit.graphql(query, Object.fromEntries(terms.map((t, i) => [`t${i}`, t])));
+    } catch (e) {
+      throw this.onError(e);
+    }
+    this.onSuccess();
     if (res.rateLimit) this.rateLimits.graphql = res.rateLimit;
     terms.forEach((t, i) => {
       const nodes = res.repository[`b${i}`]?.nodes ?? [];
@@ -320,3 +370,6 @@ function toJob(j: RawJob): GhJob {
     })),
   };
 }
+
+const cooldownMessage = (untilMs: number) =>
+  `GitHub asked Foreman to slow down (rate limit); no GitHub calls until ${new Date(untilMs).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;

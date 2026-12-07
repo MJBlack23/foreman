@@ -10,9 +10,9 @@ export const shortDate = (iso: string) => new Date(iso).toLocaleDateString([], {
 const isBot = (login: string) => login.endsWith("[bot]") || login === "github-actions";
 const who = (logins: string[]) => logins.map((l) => (isBot(l) ? `${l.replace(/\[bot\]$/, "")} (bot)` : l)).join(", ");
 
-export function Ext({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+export function Ext({ href, children, className, title }: { href: string; children: ReactNode; className?: string; title?: string }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer" className={className} onClick={(e) => e.stopPropagation()}>
+    <a href={href} target="_blank" rel="noreferrer" className={className} title={title} onClick={(e) => e.stopPropagation()}>
       {children}
     </a>
   );

@@ -19,7 +19,6 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
   const now = useNow(1000);
   const [requested, setRequested] = useState(false);
   const busy = requested || !!snapshot?.polling;
-  const failed = !connected || !!snapshot?.lastError;
   const progress = busy ? 1 : pollProgress(snapshot?.prPolledAt ?? null, snapshot?.nextPrPollAt ?? null, now);
   const secsLeft = snapshot?.nextPrPollAt ? Math.max(0, Math.round((Date.parse(snapshot.nextPrPollAt) - now) / 1000)) : null;
   const limits = snapshot?.rateLimits ?? {};
@@ -39,6 +38,7 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
 
   return (
     <div className={`poll ${state}`}>
+      {snapshot && <GitHubSwitch snapshot={snapshot} connected={connected} />}
       <span className="poll-anchor">
         <div
           className="poll-bar"
@@ -84,13 +84,52 @@ export function PollStatus({ snapshot, connected }: { snapshot: Snapshot | null;
         type="button"
         className={`poll-refresh ${busy ? "spinning" : ""}`}
         onClick={refresh}
-        disabled={!connected}
+        disabled={!connected || snapshot?.github.on === false}
         aria-label={busy ? "Refreshing PRs" : "Refresh PRs now"}
       >
         <RefreshIcon />
       </button>
-      {failed && <span className="dot bad" aria-hidden />}
     </div>
+  );
+}
+
+/**
+ * The GitHub light and kill switch. Green: polling GitHub normally. Red:
+ * switched off, paused by a GitHub rate limit, or the last poll failed.
+ * Clicking switches GitHub polling off or back on (saved on the server).
+ */
+function GitHubSwitch({ snapshot, connected }: { snapshot: Snapshot; connected: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const { on, cooldownUntil } = snapshot.github;
+  const healthy = connected && on && !cooldownUntil && !snapshot.lastError;
+  const label = !on ? "GitHub off" : cooldownUntil ? `Rate-limited until ${hhmm(cooldownUntil)}` : snapshot.lastError ? "GitHub failing" : "GitHub on";
+  const detail = !on
+    ? "GitHub polling is switched off: Foreman makes no GitHub calls. Click to switch it back on."
+    : `${cooldownUntil ? "GitHub asked Foreman to slow down, so no GitHub calls until then. " : snapshot.lastError ? `Last poll failed: ${snapshot.lastError}. ` : snapshot.paused ? "On, but paused while no Foreman page is focused. " : "Polling GitHub. "}Click to switch GitHub polling off.`;
+
+  const toggle = async () => {
+    setSaving(true);
+    try {
+      await fetch("/api/github", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ on: !on }) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <button
+      type="button"
+      className={`gh-switch ${healthy ? "ok" : "bad"}`}
+      onClick={toggle}
+      disabled={saving || !connected}
+      role="switch"
+      aria-checked={on}
+      aria-label={`GitHub polling: ${label}. ${detail}`}
+      title={detail}
+    >
+      <span className={`dot ${healthy ? "ok" : "bad"}`} aria-hidden />
+      <span className="gh-switch-label">{label}</span>
+    </button>
   );
 }
 

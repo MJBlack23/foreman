@@ -32,7 +32,7 @@ const ISSUES_QUERY = `query Queue($after: String) {
     nodes {
       linearId: id identifier title url description branchName priority priorityLabel estimate dueDate
       createdAt updatedAt startedAt
-      state { name type color }
+      state { name type color position }
       team { key }
       project { name url lead { isMe } status { name type } }
       cycle { number endsAt }
@@ -82,7 +82,7 @@ export class QueueWatcher {
   private sending = new Set<string>();
   private me: { id: string; name: string } | null = null;
   private labelIds = new Map<string, string>();
-  private todoStates = new Map<string, { id: string; name: string; type: string; color: string }>();
+  private todoStates = new Map<string, { id: string; name: string; type: string; color: string; position: number }>();
   private fetch: typeof fetch;
   private now: () => number;
 
@@ -114,12 +114,15 @@ export class QueueWatcher {
 
   state(): QueueState {
     const openPrTickets = new Set<string>();
+    const openPrLinks = new Map<string, { number: number; url: string }>();
     for (const pr of this.deps.prs()) {
       if (pr.state !== "open") continue;
-      for (const t of pr.tickets) openPrTickets.add(t.id);
-      for (const id of pr.ticketHints) openPrTickets.add(id);
+      for (const id of [...pr.tickets.map((t) => t.id), ...pr.ticketHints]) {
+        openPrTickets.add(id);
+        if (!openPrLinks.has(id)) openPrLinks.set(id, { number: pr.number, url: pr.htmlUrl });
+      }
     }
-    const { items, withPr } = buildQueue({ issues: this.issues, openPrTickets, branches: this.branches, nowMs: this.now() });
+    const { items, withPr } = buildQueue({ issues: this.issues, openPrTickets, openPrLinks, branches: this.branches, nowMs: this.now() });
     const ticketStates: Record<string, TicketState> = {};
     const byId = new Map(this.issues.map((i) => [i.id, i.state]));
     for (const id of openPrTickets) {
@@ -217,7 +220,7 @@ export class QueueWatcher {
       );
       if (!res.issueUpdate.success) throw new Error(`Linear didn't update ${issue.id}.`);
       const moved = issue.state.name !== todo.name;
-      issue.state = { name: todo.name, type: todo.type, color: todo.color };
+      issue.state = { name: todo.name, type: todo.type, color: todo.color, position: todo.position };
       issue.assignee = { name: me.name, isMe: true };
       issue.labels = [...issue.labels, NIGHT_SHIFT_LABEL];
       this.emit();
@@ -259,7 +262,7 @@ export class QueueWatcher {
   }
 
   /** The team's To Do: the unstarted state named "To Do…", else its first unstarted state. */
-  private async todoState(key: string, team: string): Promise<{ id: string; name: string; type: string; color: string }> {
+  private async todoState(key: string, team: string): Promise<{ id: string; name: string; type: string; color: string; position: number }> {
     const cached = this.todoStates.get(team);
     if (cached) return cached;
     const res = await this.gql<{ workflowStates: { nodes: { id: string; name: string; type: string; color: string; position: number }[] } }>(
@@ -270,9 +273,8 @@ export class QueueWatcher {
     const states = [...res.workflowStates.nodes].sort((a, b) => a.position - b.position);
     const todo = states.find((st) => /^to ?do\b/i.test(st.name)) ?? states[0];
     if (!todo) throw new HttpError(400, `Team ${team} has no To Do state in Linear.`);
-    const { position: _, ...state } = todo;
-    this.todoStates.set(team, state);
-    return state;
+    this.todoStates.set(team, todo);
+    return todo;
   }
 
   private async gql<T>(key: string, query: string, variables: Record<string, unknown>): Promise<T> {

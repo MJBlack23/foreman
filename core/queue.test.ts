@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type BranchInfo,
   branchMatches,
+  buildBoard,
   buildQueue,
-  groupLane,
-  type IssueRef,
+  compareIds,
   type LinearIssue,
   parseIssue,
   parsePr,
@@ -152,33 +152,48 @@ describe("buildQueue", () => {
   });
 });
 
-describe("groupLane", () => {
-  const proj = (name: string) => ({ name, url: `https://linear.app/p/${name}`, ledByMe: false, status: null });
-  const ref = (id: string): IssueRef => ({ id, title: `Issue ${id}`, url: `u/${id}`, state: "In Progress", stateType: "started" });
-  const lane = (issues: LinearIssue[]) => build(issues).items;
+describe("blocked tickets with a PR", () => {
+  it("stay on the board, linked to the PR, while other PR'd tickets drop off", () => {
+    const { items, withPr } = buildQueue({
+      issues: [issue("A-1", started("Blocked")), issue("A-2", started())],
+      openPrTickets: new Set(["A-1", "A-2"]),
+      openPrLinks: new Map([["A-1", { number: 1443, url: "https://github.com/x/y/pull/1443" }]]),
+      branches: new Map(),
+      nowMs: NOW,
+    });
+    expect(items.map((i) => [i.id, i.openPr?.number])).toEqual([["A-1", 1443]]);
+    expect(withPr).toBe(1);
+  });
+});
 
-  it("groups by project in order of first appearance, projectless together", () => {
-    const groups = groupLane(lane([issue("A-1", { project: proj("x") }), issue("A-2"), issue("A-3", { project: proj("x") })]));
-    expect(groups.map((g) => [g.project?.name ?? null, g.count])).toEqual([["x", 2], [null, 1]]);
+describe("buildBoard", () => {
+  const proj = (name: string, type = "started") => ({ name, url: `https://linear.app/p/${name}`, ledByMe: false, status: { name: type, type } });
+  const board = (issues: LinearIssue[]) => buildBoard(build(issues).items);
+
+  it("makes a column per state, Blocked first, then in workflow order", () => {
+    const b = board([issue("A-1", started("Blocked")), issue("A-2", started()), issue("A-3"), issue("A-4", { state: { name: "Backlog", type: "backlog", color: "" } })]);
+    expect(b.columns.map((c) => c.name)).toEqual(["Blocked", "Backlog", "To Do", "In Progress"]);
   });
 
-  it("puts children under a parent that's in the lane", () => {
-    const [g] = groupLane(lane([issue("A-1"), issue("A-2", { parent: ref("A-1") }), issue("A-3", { parent: ref("A-1") }), issue("A-4")]));
-    expect(g!.entries).toHaveLength(2);
-    const fam = g!.entries[0]!;
-    expect(fam.kind).toBe("family");
-    if (fam.kind !== "family") return;
-    expect(fam.head?.id).toBe("A-1");
-    expect(fam.children.map((c) => c.id)).toEqual(["A-2", "A-3"]);
+  it("makes a lane per project, active projects first and no-project last", () => {
+    const b = board([issue("A-1"), issue("A-2", { project: proj("paused", "paused") }), issue("A-3", { project: proj("live") }), issue("A-4", { project: proj("live") })]);
+    expect(b.lanes.map((l) => [l.project?.name ?? null, l.count])).toEqual([["live", 2], ["paused", 1], [null, 1]]);
   });
 
-  it("gathers children whose parent is elsewhere under the parent's name", () => {
-    const [g] = groupLane(lane([issue("A-2", { parent: ref("A-9") }), issue("A-4"), issue("A-3", { parent: ref("A-9") })]));
-    expect(g!.entries.map((e) => (e.kind === "item" ? e.item.id : `${e.parent.id}:${e.children.map((c) => c.id).join(",")}`))).toEqual([
-      "A-9:A-2,A-3",
-      "A-4",
-    ]);
-    expect(g!.entries[0]).toMatchObject({ head: null });
+  it("orders cards by ticket number, not as text", () => {
+    const b = board([issue("A-100"), issue("A-99"), issue("A-7", { priority: 1 })]);
+    expect(b.lanes[0]!.cells[0]!.map((i) => i.id)).toEqual(["A-7", "A-99", "A-100"]);
+  });
+
+  it("lines cells up with columns", () => {
+    const b = board([issue("A-1", started()), issue("A-2")]);
+    expect(b.lanes[0]!.cells.map((c) => c.map((i) => i.id))).toEqual([["A-2"], ["A-1"]]);
+  });
+});
+
+describe("compareIds", () => {
+  it("sorts by team, then number", () => {
+    expect(["PLAT-10", "GRO-3", "PLAT-9"].sort(compareIds)).toEqual(["GRO-3", "PLAT-9", "PLAT-10"]);
   });
 });
 

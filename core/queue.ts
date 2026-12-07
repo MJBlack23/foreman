@@ -46,7 +46,8 @@ export interface LinearIssue {
   createdAt: string;
   updatedAt: string;
   startedAt: string | null;
-  state: { name: string; type: string; color: string };
+  /** `position` is Linear's order within the team's workflow, when known. */
+  state: { name: string; type: string; color: string; position?: number };
   team: string | null;
   project: { name: string; url: string; ledByMe: boolean; status: { name: string; type: string } | null } | null;
   cycle: { number: number; endsAt: string } | null;
@@ -86,6 +87,8 @@ export interface QueueItem extends LinearIssue {
   donePrs: LinkedPr[];
   /** Started this long ago with nothing pushed. */
   stale: boolean;
+  /** An open PR for it. Only blocked tickets stay on the board with one; `url` is null when only the ticket id is known. */
+  openPr: { number: number | null; url: string | null } | null;
 }
 
 /** A ticket of mine sitting in a Blocked state. */
@@ -152,7 +155,7 @@ export function parseIssue(n: Raw): LinearIssue {
     createdAt: n.createdAt,
     updatedAt: n.updatedAt,
     startedAt: n.startedAt ?? null,
-    state: { name: n.state?.name ?? "?", type: n.state?.type ?? "unstarted", color: n.state?.color ?? "#999" },
+    state: { name: n.state?.name ?? "?", type: n.state?.type ?? "unstarted", color: n.state?.color ?? "#999", position: n.state?.position ?? undefined },
     team: n.team?.key ?? null,
     project: n.project
       ? {
@@ -206,17 +209,24 @@ export interface BuildInput {
   /** Ticket ids with an open PR Foreman already knows about (Linear's link can lag). */
   openPrTickets: ReadonlySet<string>;
   branches: ReadonlyMap<string, BranchInfo>;
+  /** The open PR Foreman knows for a ticket id, to link from a blocked card. */
+  openPrLinks?: ReadonlyMap<string, { number: number; url: string }>;
   nowMs: number;
 }
 
-export function buildQueue({ issues, openPrTickets, branches, nowMs }: BuildInput): { items: QueueItem[]; withPr: number } {
+export function buildQueue({ issues, openPrTickets, branches, openPrLinks, nowMs }: BuildInput): { items: QueueItem[]; withPr: number } {
   let withPr = 0;
   const items: QueueItem[] = [];
   for (const issue of issues) {
-    if (issue.prs.some((p) => p.open) || openPrTickets.has(issue.id)) {
+    const linked = issue.prs.find((p) => p.open);
+    const hasPr = !!linked || openPrTickets.has(issue.id);
+    // A blocked ticket stays on the board even with a PR: it's still waiting on someone.
+    if (hasPr && !isBlockedState(issue.state)) {
       withPr++;
       continue;
     }
+    const known = openPrLinks?.get(issue.id);
+    const openPr = !hasPr ? null : linked ? { number: linked.number, url: linked.url } : known ? { number: known.number, url: known.url } : { number: null, url: null };
     const found = branches.get(issue.id) ?? null;
     // A merged PR's branch that was never deleted isn't new work.
     const branch = found && !issue.prs.some((p) => p.branch === found.name) ? found : null;
@@ -230,6 +240,7 @@ export function buildQueue({ issues, openPrTickets, branches, nowMs }: BuildInpu
       branch,
       donePrs: issue.prs.filter((p) => !p.open),
       stale: lane === "progress" && nowMs - Date.parse(since) > STALE_AFTER_MS,
+      openPr,
     });
   }
   const byId = new Map(items.map((i) => [i.id, i]));
@@ -285,57 +296,68 @@ export function groupLaneOf(item: QueueItem, byId: ReadonlyMap<string, QueueItem
 
 const dueRank = (i: LinearIssue) => (i.dueDate ? Date.parse(i.dueDate) : Number.MAX_SAFE_INTEGER);
 
-// ── Grouping a lane ─────────────────────────────────────────────────────────
+// ── The board ───────────────────────────────────────────────────────────────
 
-/** A parent issue with the children that share its lane. `head` is the parent when it's in the lane too. */
-export interface Family {
-  kind: "family";
-  parent: IssueRef;
-  head: QueueItem | null;
-  children: QueueItem[];
+/** A board column: one Linear workflow state, by name (teams share names like "In Progress"). */
+export interface BoardColumn {
+  name: string;
+  type: string;
+  color: string;
+  position?: number;
 }
-export type LaneEntry = { kind: "item"; item: QueueItem } | Family;
-export interface ProjectGroup {
-  project: { name: string; url: string } | null;
+/** A swim lane: one project, or the issues with none. `cells[n]` lines up with `columns[n]`. */
+export interface BoardLane {
+  project: { name: string; url: string; status: { name: string; type: string } | null } | null;
   count: number;
-  entries: LaneEntry[];
+  cells: QueueItem[][];
+}
+export interface Board {
+  columns: BoardColumn[];
+  lanes: BoardLane[];
 }
 
-/**
- * One lane's items (already sorted) grouped by project, then by parent issue.
- * Groups and families keep the position of their first item, so the lane's
- * priority order still reads top to bottom. Issues with no project come as one
- * group with `project: null`. Only one level of parent is shown.
- */
-export function groupLane(items: QueueItem[]): ProjectGroup[] {
-  const groups = new Map<string, QueueItem[]>();
+/** Columns run left to right through Linear's workflow (type, then the team's own order); Blocked comes first, at the far left, since it's waiting on someone. */
+const STATE_TYPE_ORDER: Record<string, number> = { triage: 0, backlog: 1, unstarted: 2, started: 3 };
+const columnRank = (c: BoardColumn) => (isBlockedState(c) ? -1 : (STATE_TYPE_ORDER[c.type] ?? 4));
+
+/** Projects being worked on first, paused ones last, then the issues with no project. */
+const PROJECT_ORDER: Record<string, number> = { started: 0, planned: 1, backlog: 2, paused: 3 };
+
+/** "PLAT-2104" → ["PLAT", 2104], so PLAT-99 comes before PLAT-100. */
+function idParts(id: string): [string, number] {
+  const m = /^(.*?)-?(\d+)$/.exec(id);
+  return m ? [m[1]!, Number(m[2])] : [id, Number.MAX_SAFE_INTEGER];
+}
+/** Ticket order: team, then number. Numbers go up as work is filed, so this follows the order it was planned in. */
+export function compareIds(a: string, b: string): number {
+  const [ta, na] = idParts(a);
+  const [tb, nb] = idParts(b);
+  return ta.localeCompare(tb) || na - nb;
+}
+
+/** Status columns × project swim lanes. Only states and projects with an issue get a column or lane. */
+export function buildBoard(items: QueueItem[]): Board {
+  const cols = new Map<string, BoardColumn>();
+  for (const i of items) if (!cols.has(i.state.name)) cols.set(i.state.name, { ...i.state });
+  const columns = [...cols.values()].sort(
+    (a, b) => columnRank(a) - columnRank(b) || (a.position ?? 0) - (b.position ?? 0) || a.name.localeCompare(b.name),
+  );
+  const colIndex = new Map(columns.map((c, n) => [c.name, n]));
+
+  const byProject = new Map<string, QueueItem[]>();
   for (const i of items) {
     const key = i.project?.url ?? "";
-    groups.set(key, [...(groups.get(key) ?? []), i]);
+    byProject.set(key, [...(byProject.get(key) ?? []), i]);
   }
-  return [...groups.values()].map((list) => {
-    const parentIds = new Set(list.flatMap((i) => (i.parent ? [i.parent.id] : [])));
-    const entries: LaneEntry[] = [];
-    const families = new Map<string, Family>();
-    for (const i of list) {
-      const key = i.parent?.id ?? (parentIds.has(i.id) ? i.id : null);
-      if (!key) {
-        entries.push({ kind: "item", item: i });
-        continue;
-      }
-      let fam = families.get(key);
-      if (!fam) {
-        const ref = i.id === key ? { id: i.id, title: i.title, url: i.url, state: i.state.name, stateType: i.state.type } : i.parent!;
-        fam = { kind: "family", parent: ref, head: null, children: [] };
-        families.set(key, fam);
-        entries.push(fam);
-      }
-      if (i.id === key) fam.head = i;
-      else fam.children.push(i);
-    }
+  const lanes: BoardLane[] = [...byProject.values()].map((list) => {
     const p = list[0]!.project;
-    return { project: p ? { name: p.name, url: p.url } : null, count: list.length, entries };
+    const cells: QueueItem[][] = columns.map(() => []);
+    for (const i of [...list].sort((a, b) => compareIds(a.id, b.id))) cells[colIndex.get(i.state.name)!]!.push(i);
+    return { project: p ? { name: p.name, url: p.url, status: p.status } : null, count: list.length, cells };
   });
+  const laneRank = (l: BoardLane) => (l.project ? (PROJECT_ORDER[l.project.status?.type ?? ""] ?? 4) : 9);
+  lanes.sort((a, b) => laneRank(a) - laneRank(b) || (a.project?.name ?? "").localeCompare(b.project?.name ?? ""));
+  return { columns, lanes };
 }
 
 /** Count for the top-bar link: everything queued and assigned to me. */

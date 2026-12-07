@@ -218,7 +218,7 @@ export interface EventView extends WatchEvent {
  * Bump when the Snapshot shape changes. The page compares it with the server's
  * so a server started from older code shows a "restart" message, not a crash.
  */
-export const SNAPSHOT_SCHEMA = 10;
+export const SNAPSHOT_SCHEMA = 11;
 
 export type RateBucket = "core" | "search" | "graphql";
 export type RateLimits = Partial<Record<RateBucket, { remaining: number; limit: number; resetAt: string }>>;
@@ -239,6 +239,8 @@ export interface Snapshot {
   /** No Foreman page is focused, so GitHub polling is paused until one is. */
   paused: boolean;
   lastError: string | null;
+  /** The manual kill switch (off blocks every GitHub call), and any rate-limit pause GitHub asked for. */
+  github: { on: boolean; cooldownUntil: string | null };
   /** GitHub budgets as last seen: REST core, REST search, and GraphQL (shared with every tool signed in as me). */
   rateLimits: RateLimits;
   typicalMs: number | null;

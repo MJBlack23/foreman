@@ -165,3 +165,35 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Pr
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
+
+// ── Backing off when GitHub says slow down ──────────────────────────────────
+
+/** First wait after a secondary limit, when GitHub doesn't send Retry-After. Doubles on each repeat. */
+export const COOLDOWN_MIN_MS = 60_000;
+export const COOLDOWN_MAX_MS = 15 * 60_000;
+
+interface GhError {
+  status?: number;
+  message?: string;
+  response?: { headers?: Record<string, string | number | undefined> };
+}
+
+/**
+ * How long to stop calling GitHub after this error, or null when it isn't a
+ * rate limit. Follows GitHub's advice: honour Retry-After, wait out an
+ * exhausted primary budget until its reset, otherwise wait at least a minute
+ * and back off exponentially while it keeps happening (`strikes` so far).
+ */
+export function rateLimitWait(e: unknown, strikes: number, nowMs: number): number | null {
+  const err = e as GhError;
+  if (err?.status !== 403 && err?.status !== 429) return null;
+  const h = err.response?.headers ?? {};
+  const backoff = Math.min(COOLDOWN_MIN_MS * 2 ** strikes, COOLDOWN_MAX_MS);
+  const retryAfter = Number(h["retry-after"]);
+  if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.max(retryAfter * 1000, backoff);
+  if (String(h["x-ratelimit-remaining"]) === "0" && h["x-ratelimit-reset"] != null) {
+    return Math.max(Number(h["x-ratelimit-reset"]) * 1000 - nowMs, 0) + 1000;
+  }
+  if (/secondary rate limit|rate limit exceeded|abuse/i.test(err.message ?? "")) return backoff;
+  return null;
+}

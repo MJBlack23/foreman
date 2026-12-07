@@ -339,6 +339,7 @@ export class Poller {
       polling: this.polling,
       paused: !this.active && !this.polling,
       lastError: this.lastError,
+      github: { on: this.gh.enabled, cooldownUntil: this.gh.cooldownEndsAt },
       rateLimits: this.gh.rateLimits,
       typicalMs: typicalDurationMs(this.runs),
       featured: pickFeatured(views),
