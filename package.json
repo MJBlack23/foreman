@@ -8,6 +8,7 @@
     "dev": "concurrently -k -n server,web -c blue,magenta \"tsx watch server/index.ts\" \"vite\"",
     "build": "vite build",
     "start": "vite build && concurrently -k -n server,web -c blue,magenta \"tsx watch --clear-screen=false server/index.ts\" \"vite build --watch --emptyOutDir false --logLevel warn\"",
+    "start:doppler": "doppler run --project foreman --config prd -- pnpm start",
     "start:once": "vite build && tsx server/index.ts",
     "serve": "tsx server/index.ts",
     "test": "vitest run",

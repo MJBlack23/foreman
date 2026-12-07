@@ -10,6 +10,7 @@ Needs Node 20+, pnpm, and `gh` signed in (the token comes from `gh auth token` a
 
 ```bash
 pnpm install
+pnpm start:doppler # the usual way: pnpm start with Foreman's secrets from Doppler (project foreman, config prd)
 pnpm start        # builds the page and serves it on :7896; restarts the server and rebuilds the page when files change
 pnpm start:once   # the same, without watching
 pnpm dev          # server with reload + Vite dev server (proxies /api to :7896)
@@ -22,10 +23,10 @@ pnpm fake-argo    # a stand-in Argo CD API on :7899, for trying the Cluster page
 
 `/cluster` shows the Argo apps from the `svc` and `job` ApplicationSets, their pods, the commit and PR each pod runs, and live logs. It can also refresh and sync an app and restart a Deployment. It talks only to the Argo CD API, never to kubeconfig.
 
-It needs these variables in the server's environment. Start it through Doppler so no secret sits in a file:
+It needs these variables in the server's environment. Start it through Doppler so no secret sits in a file (`pnpm start:doppler` runs `doppler run --project foreman --config prd -- pnpm start`):
 
 ```bash
-doppler run --project foreman --config prd -- pnpm start
+pnpm start:doppler
 ```
 
 `ARGO_PRD_URL`, `ARGO_PRD_TOKEN`, `ARGO_STG_URL`, `ARGO_STG_TOKEN`, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. A missing or empty URL or token turns that tab into a "not set up" note, and the rest of the dashboard works as before. Without Doppler, the server also reads them from `argo.env` in the old data folder (see Data).
