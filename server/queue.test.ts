@@ -110,10 +110,24 @@ describe("sendToNightShift", () => {
     expect(await w.sendToNightShift("PLAT-8")).toEqual({ result: "sent" });
   });
 
-  it("skips issues that already have the label", async () => {
-    const { w, calls } = await watcher({ nodes: [issueNode("PLAT-1", "PLAT", ["night-shift-ready"])] });
+  it("skips labelled issues night-shift is working on (In Progress)", async () => {
+    const inProgress = { name: "In Progress", type: "started", color: "#0f0" };
+    const { w, calls } = await watcher({ nodes: [issueNode("PLAT-1", "PLAT", ["night-shift-ready"], inProgress)] });
     expect(await w.sendToNightShift("PLAT-1")).toEqual({ result: "already" });
     expect(sendWrites(calls)).toHaveLength(0);
+  });
+
+  it("re-sends labelled issues that are waiting in any other state", async () => {
+    for (const state of [
+      { name: "To Do", type: "unstarted", color: "#ccc" },
+      { name: "Blocked", type: "started", color: "#f00" },
+      { name: "In Review", type: "started", color: "#00f" },
+    ]) {
+      const { w, calls } = await watcher({ nodes: [issueNode("PLAT-1", "PLAT", ["night-shift-ready"], state)] });
+      expect((await w.sendToNightShift("PLAT-1")).result).toBe("sent");
+      expect(sendWrites(calls)[0]!.variables.input).toMatchObject({ stateId: "todo-PLAT", assigneeId: "user-me" });
+      expect(w.state().items[0]!.labels.filter((l) => l === "night-shift-ready")).toHaveLength(1);
+    }
   });
 
   it("refuses issues that aren't queued", async () => {

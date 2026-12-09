@@ -10,6 +10,7 @@ import {
   pickBranch,
   QUEUE_EVERY_MS,
   NIGHT_SHIFT_LABEL,
+  withNightShift,
   type QueueState,
   type TicketState,
 } from "../core/queue.ts";
@@ -38,6 +39,7 @@ const ISSUES_QUERY = `query Queue($after: String) {
       cycle { number endsAt }
       assignee { name displayName isMe }
       parent { identifier title url state { name type } }
+      inverseRelations(first: 20) { nodes { type issue { identifier title url state { name type } } } }
       labels { nodes { name } }
       attachments(filter: { sourceType: { eq: "github" } }) { nodes { url title metadata } }
     }
@@ -205,7 +207,7 @@ export class QueueWatcher {
     if (!key) throw new HttpError(400, "LINEAR_API_KEY isn't set.");
     const issue = this.issues.find((i) => i.id === issueId);
     if (!issue) throw new HttpError(404, `${issueId} isn't in the queue.`);
-    if (issue.labels.includes(NIGHT_SHIFT_LABEL)) return { result: "already" };
+    if (withNightShift(issue)) return { result: "already" };
     if (this.sending.has(issueId)) return { result: "busy" };
     this.sending.add(issueId);
     try {
@@ -222,7 +224,7 @@ export class QueueWatcher {
       const moved = issue.state.name !== todo.name;
       issue.state = { name: todo.name, type: todo.type, color: todo.color, position: todo.position };
       issue.assignee = { name: me.name, isMe: true };
-      issue.labels = [...issue.labels, NIGHT_SHIFT_LABEL];
+      if (!issue.labels.includes(NIGHT_SHIFT_LABEL)) issue.labels = [...issue.labels, NIGHT_SHIFT_LABEL];
       this.emit();
       return moved ? { result: "sent", movedTo: todo.name } : { result: "sent" };
     } catch (e) {

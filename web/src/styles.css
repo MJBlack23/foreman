@@ -784,3 +784,8 @@ button.tag:hover { color: var(--text); }
 .worker-deploy-versions { display: inline-flex; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .worker-deploy-version { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
 .worker-deploys .small-pill { margin-left: 0; }
+.kanban-blockers { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; border-radius: 6px; background: var(--red-bg); }
+.kanban-blockers-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--red); }
+.kanban-blocker { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kanban-blocker:hover { color: var(--blue); }
+.kanban-blocker-id { font-weight: 600; }

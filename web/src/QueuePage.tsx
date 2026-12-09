@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useState } from "react";
 import { formatAgo } from "../../core/pr.ts";
-import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState } from "../../core/queue.ts";
+import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, withNightShift } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink } from "./router.tsx";
 import { Ext, shortDate } from "./ui.tsx";
@@ -258,7 +258,9 @@ function QueueCard({
   onCopyBranch: (b: string) => void;
   onSend: () => void;
 }) {
-  const ready = i.labels.includes(NIGHT_SHIFT_LABEL);
+  const working = withNightShift(i);
+  // Labelled but not In Progress: night-shift hasn't picked it up, so it can be sent again.
+  const waiting = !working && i.labels.includes(NIGHT_SHIFT_LABEL);
   const prio = PRIORITY[i.priority];
   const branch = i.branch?.name ?? i.branchName;
   const overdue = i.dueDate && Date.parse(i.dueDate) < now;
@@ -279,6 +281,17 @@ function QueueCard({
         <Ext href={i.parent.url} className="kanban-parent small" title={i.parent.title}>
           ↳ {i.parent.id} {i.parent.title}
         </Ext>
+      )}
+      {i.blockedBy.length > 0 && (
+        <div className="kanban-blockers small">
+          <span className="kanban-blockers-label">Blocked by</span>
+          {i.blockedBy.map((b) => (
+            <Ext key={b.id} href={b.url} className="kanban-blocker" title={`${b.id} ${b.title}${b.state ? ` (${b.state})` : ""}`}>
+              <span className="kanban-blocker-id">{b.id}</span> <span className="kanban-blocker-title">{b.title}</span>
+              {b.state && <span className="muted"> · {b.state}</span>}
+            </Ext>
+          ))}
+        </div>
       )}
       <div className="queue-meta small">
         <span className="muted">{i.startedAt ? `started ${formatAgo(i.startedAt, now)}` : `created ${formatAgo(i.createdAt, now)}`}</span>
@@ -307,8 +320,8 @@ function QueueCard({
             <CopyIcon />
           </button>
         )}
-        {i.openPr ? null : ready ? (
-          <span className="ns-ready" title={`Has the ${NIGHT_SHIFT_LABEL} label in Linear`}>
+        {i.openPr ? null : working ? (
+          <span className="ns-ready" title={`In Progress with the ${NIGHT_SHIFT_LABEL} label in Linear`}>
             <PlaneIcon /> With Night-Shift
           </span>
         ) : (
@@ -317,13 +330,15 @@ function QueueCard({
             onClick={onSend}
             disabled={sending}
             title={
-              /block/i.test(i.state.name)
+              waiting
+                ? `Has the ${NIGHT_SHIFT_LABEL} label but isn't In Progress: assign it to you and move it to To Do again so night-shift picks it up`
+                : /block/i.test(i.state.name)
                 ? `Move it to To Do and add the ${NIGHT_SHIFT_LABEL} label in Linear so night-shift picks it up`
                 : `Add the ${NIGHT_SHIFT_LABEL} label in Linear so night-shift picks it up`
             }
           >
             <PlaneIcon />
-            {sending ? "Sending…" : "Send to Night-Shift"}
+            {sending ? "Sending…" : waiting ? "Re-send to Night-Shift" : "Send to Night-Shift"}
           </button>
         )}
       </div>

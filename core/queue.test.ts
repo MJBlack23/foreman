@@ -35,6 +35,7 @@ const issue = (id: string, over: Partial<LinearIssue> = {}): LinearIssue => ({
   cycle: null,
   assignee: { name: "matt", isMe: true },
   parent: null,
+  blockedBy: [],
   labels: [],
   prs: [],
   ...over,
@@ -80,6 +81,34 @@ describe("parseIssue", () => {
     expect(i).toMatchObject({ linearId: "uuid-1", labels: ["night-shift-ready"] });
     expect(i).toMatchObject({ id: "PLAT-1", team: "PLAT", project: { ledByMe: true }, assignee: { name: "matt", isMe: true } });
     expect(i.prs).toHaveLength(1);
+    expect(i.blockedBy).toEqual([]);
+  });
+
+  it("lists open blockers from inverse \"blocks\" relations", () => {
+    const rel = (type: string, id: string, stateType: string) => ({
+      type,
+      issue: { identifier: id, title: `Issue ${id}`, url: `u/${id}`, state: { name: { started: "In Progress", unstarted: "To Do", completed: "Done" }[stateType], type: stateType } },
+    });
+    const i = parseIssue({
+      identifier: "PLAT-2",
+      title: "T",
+      url: "u",
+      state: { name: "To Do", type: "unstarted" },
+      inverseRelations: {
+        nodes: [
+          rel("blocks", "PLAT-10", "started"),
+          rel("blocks", "PLAT-11", "completed"),
+          rel("related", "PLAT-12", "started"),
+          rel("duplicate", "PLAT-13", "started"),
+          rel("blocks", "GRO-4", "unstarted"),
+          rel("blocks", "PLAT-10", "started"),
+        ],
+      },
+    });
+    expect(i.blockedBy).toEqual([
+      { id: "PLAT-10", title: "Issue PLAT-10", url: "u/PLAT-10", state: "In Progress", stateType: "started" },
+      { id: "GRO-4", title: "Issue GRO-4", url: "u/GRO-4", state: "To Do", stateType: "unstarted" },
+    ]);
   });
 });
 

@@ -53,6 +53,8 @@ export interface LinearIssue {
   cycle: { number: number; endsAt: string } | null;
   assignee: { name: string; isMe: boolean } | null;
   parent: IssueRef | null;
+  /** Issues that block this one and aren't done or canceled. */
+  blockedBy: IssueRef[];
   labels: string[];
   prs: LinkedPr[];
 }
@@ -139,6 +141,20 @@ export function parsePr(a: Raw): LinkedPr | null {
   return { url, number: Number.isFinite(number) ? number : null, title: m.title ?? a.title ?? null, status, open, branch };
 }
 
+const RESOLVED = new Set(["completed", "canceled"]);
+
+/** "A blocks B" lives on A, so B finds its blockers among its inverse relations. Resolved blockers are dropped. */
+export function parseBlockers(n: Raw): IssueRef[] {
+  const out: IssueRef[] = [];
+  for (const r of n.inverseRelations?.nodes ?? []) {
+    const b = r?.issue;
+    if (r?.type !== "blocks" || !b?.identifier || RESOLVED.has(b.state?.type)) continue;
+    if (out.some((x) => x.id === b.identifier)) continue;
+    out.push({ id: b.identifier, title: b.title ?? "", url: b.url ?? "", state: b.state?.name ?? null, stateType: b.state?.type ?? null });
+  }
+  return out;
+}
+
 export function parseIssue(n: Raw): LinearIssue {
   const prs = (n.attachments?.nodes ?? []).map(parsePr).filter((p: LinkedPr | null): p is LinkedPr => !!p);
   return {
@@ -170,6 +186,7 @@ export function parseIssue(n: Raw): LinearIssue {
     parent: n.parent
       ? { id: n.parent.identifier, title: n.parent.title, url: n.parent.url, state: n.parent.state?.name ?? null, stateType: n.parent.state?.type ?? null }
       : null,
+    blockedBy: parseBlockers(n),
     labels: (n.labels?.nodes ?? []).map((l: Raw) => l.name).filter((x: unknown): x is string => typeof x === "string"),
     prs,
   };
@@ -374,6 +391,16 @@ export const isBlockedState = (state: { name: string; type: string }) => state.t
 
 /** A started state whose name says review, e.g. "In Review": shown as its own column, PR or not. */
 export const isInReviewState = (state: { name: string; type: string }) => state.type === "started" && /review/i.test(state.name);
+
+/** A started state whose name says in progress, e.g. "In Progress". */
+export const isInProgressState = (state: { name: string; type: string }) => state.type === "started" && /in progress/i.test(state.name);
+
+/**
+ * Night-shift is working on it: labelled and In Progress. A labelled ticket in
+ * any other state is still waiting, so it can be sent again.
+ */
+export const withNightShift = (i: { labels: string[]; state: { name: string; type: string } }) =>
+  i.labels.includes(NIGHT_SHIFT_LABEL) && isInProgressState(i.state);
 
 const isMineBlocked = (i: LinearIssue) => !!i.assignee?.isMe && isBlockedState(i.state);
 
