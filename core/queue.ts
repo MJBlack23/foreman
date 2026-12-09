@@ -87,7 +87,7 @@ export interface QueueItem extends LinearIssue {
   donePrs: LinkedPr[];
   /** Started this long ago with nothing pushed. */
   stale: boolean;
-  /** An open PR for it. Only blocked tickets stay on the board with one; `url` is null when only the ticket id is known. */
+  /** An open PR for it. Only blocked and in-review tickets stay on the board with one; `url` is null when only the ticket id is known. */
   openPr: { number: number | null; url: string | null } | null;
 }
 
@@ -220,8 +220,8 @@ export function buildQueue({ issues, openPrTickets, branches, openPrLinks, nowMs
   for (const issue of issues) {
     const linked = issue.prs.find((p) => p.open);
     const hasPr = !!linked || openPrTickets.has(issue.id);
-    // A blocked ticket stays on the board even with a PR: it's still waiting on someone.
-    if (hasPr && !isBlockedState(issue.state)) {
+    // Blocked and In Review tickets stay on the board even with a PR: they're still waiting on someone.
+    if (hasPr && !isBlockedState(issue.state) && !isInReviewState(issue.state)) {
       withPr++;
       continue;
     }
@@ -239,7 +239,7 @@ export function buildQueue({ issues, openPrTickets, branches, openPrLinks, nowMs
       via: issue.assignee?.isMe ? "assigned" : "project",
       branch,
       donePrs: issue.prs.filter((p) => !p.open),
-      stale: lane === "progress" && nowMs - Date.parse(since) > STALE_AFTER_MS,
+      stale: lane === "progress" && !hasPr && nowMs - Date.parse(since) > STALE_AFTER_MS,
       openPr,
     });
   }
@@ -371,6 +371,9 @@ export const BLOCKED_SEEN_PREFIX = "queue-blocked:";
 
 /** A started state whose name says blocked: the same test the Blocked lane uses. */
 export const isBlockedState = (state: { name: string; type: string }) => state.type === "started" && /block/i.test(state.name);
+
+/** A started state whose name says review, e.g. "In Review": shown as its own column, PR or not. */
+export const isInReviewState = (state: { name: string; type: string }) => state.type === "started" && /review/i.test(state.name);
 
 const isMineBlocked = (i: LinearIssue) => !!i.assignee?.isMe && isBlockedState(i.state);
 

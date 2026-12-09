@@ -166,6 +166,21 @@ describe("blocked tickets with a PR", () => {
   });
 });
 
+describe("in-review tickets with a PR", () => {
+  it("stay on the board in their own column, linked to the PR, and never go stale", () => {
+    const { items, withPr } = buildQueue({
+      issues: [issue("A-1", started("In Review")), issue("A-2", started())],
+      openPrTickets: new Set(["A-1", "A-2"]),
+      openPrLinks: new Map([["A-1", { number: 77, url: "https://github.com/x/y/pull/77" }]]),
+      branches: new Map(),
+      nowMs: NOW + 30 * 24 * 60 * 60_000,
+    });
+    expect(items.map((i) => [i.id, i.openPr?.number, i.stale])).toEqual([["A-1", 77, false]]);
+    expect(withPr).toBe(1);
+    expect(buildBoard(items).columns.map((c) => c.name)).toEqual(["In Review"]);
+  });
+});
+
 describe("buildBoard", () => {
   const proj = (name: string, type = "started") => ({ name, url: `https://linear.app/p/${name}`, ledByMe: false, status: { name: type, type } });
   const board = (issues: LinearIssue[]) => buildBoard(build(issues).items);

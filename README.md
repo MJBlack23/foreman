@@ -78,7 +78,7 @@ Writes from a browser are only accepted from the dashboard's own origin; local c
 
 `/queue` lists the Linear work I've queued that has no open PR yet. Linear is the source of truth, and the page only reads from it. Every 3 minutes, and on "Refresh", it fetches the issues that are started or to do (not backlog or triage), either assigned to me or in a project I lead. Delegated issues show up as mine.
 
-An issue drops off the page once a PR for it is open, either one Linear has linked or one the PRs tab already knows about. Merged or closed PRs don't count, so multi-PR work stays on the page with an "earlier PRs merged" note.
+An issue drops off the page once a PR for it is open, either one Linear has linked or one the PRs tab already knows about. Merged or closed PRs don't count, so multi-PR work stays on the page with an "earlier PRs merged" note. Two kinds of ticket stay on the board with an open PR, and their card links to it: Blocked ones (below) and ones in an In Review status (any started status with "review" in its name), which get their own In Review column and are never marked Stale.
 
 The page is a kanban board. Columns are Linear statuses, with Blocked at the far left and its cards in red, then the rest in the team's workflow order. Swim lanes are projects: projects in progress first, then planned, backlog and paused, then issues with no project. Within each cell, cards are in ticket-number order (team, then number), which follows the order the work was filed in. A swim lane can be folded; what you've folded is remembered in this browser.
 
