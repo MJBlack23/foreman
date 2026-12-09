@@ -12,6 +12,7 @@ import { PrTabs } from "./PrList.tsx";
 import { RunsPanel } from "./RunsPanel.tsx";
 import { StatsBand } from "./StatsBand.tsx";
 import { useRoute } from "./router.tsx";
+import { WorkersPage } from "./WorkersPage.tsx";
 import { SideNav } from "./SideNav.tsx";
 import { TopBar } from "./TopBar.tsx";
 
@@ -24,6 +25,8 @@ export function App() {
   let body;
   if (route === "cluster") {
     body = <ClusterPage now={now} />;
+  } else if (route === "workers") {
+    body = <WorkersPage now={now} />;
   } else if (route === "night-shift") {
     body = <NightShiftPage state={nightShift} connected={connected} now={now} />;
   } else if (route === "ideas") {
@@ -56,7 +59,7 @@ export function App() {
 
   const activeRuns = snapshot?.prs.filter((p) => p.run && isRunActive(p.run) && !snapshot.hiddenPrs?.includes(p.number)).length ?? 0;
   useEffect(() => {
-    if (route === "cluster" || route === "night-shift" || route === "ideas" || route === "queue") return;
+    if (route === "cluster" || route === "workers" || route === "night-shift" || route === "ideas" || route === "queue") return;
     document.title = activeRuns ? `(${activeRuns} building) Foreman` : "Foreman";
   }, [activeRuns, route]);
 
@@ -70,7 +73,7 @@ export function App() {
       <div className="shell">
         <SideNav route={route} nightShift={nightShift?.overall ?? null} blocked={queue?.configured ? blockedCount(queue) : null} />
         <main>
-        {snapshot?.lastError && route !== "cluster" && route !== "night-shift" && route !== "ideas" && route !== "queue" && <div className="banner">GitHub poll failed: {snapshot.lastError}</div>}
+        {snapshot?.lastError && route !== "cluster" && route !== "workers" && route !== "night-shift" && route !== "ideas" && route !== "queue" && <div className="banner">GitHub poll failed: {snapshot.lastError}</div>}
         {body}
         </main>
       </div>

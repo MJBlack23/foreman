@@ -1,6 +1,6 @@
 import { type AnchorHTMLAttributes, useEffect, useState } from "react";
 
-export type Route = "dashboard" | "notifications" | "cluster" | "night-shift" | "ideas" | "queue";
+export type Route = "dashboard" | "notifications" | "cluster" | "night-shift" | "ideas" | "queue" | "workers";
 
 const toRoute = (path: string): Route =>
   path.startsWith("/notifications")
@@ -13,7 +13,9 @@ const toRoute = (path: string): Route =>
           ? "ideas"
           : path.startsWith("/queue")
             ? "queue"
-            : "dashboard";
+            : path.startsWith("/workers")
+              ? "workers"
+              : "dashboard";
 const toPath = (r: Route) => (r === "dashboard" ? "/" : `/${r}`);
 
 /** Small router on the History API; the server serves index.html for any path. */

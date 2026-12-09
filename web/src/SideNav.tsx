@@ -40,6 +40,11 @@ const ICONS: Record<Exclude<Route, "notifications">, ReactNode> = {
       <path d="M7 6.5h.01M7 17.5h.01" />
     </Icon>
   ),
+  workers: (
+    <Icon>
+      <path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4.5 12.5 3.5 3.5 0 0 0 6 19z" />
+    </Icon>
+  ),
   "night-shift": (
     <Icon>
       <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
@@ -71,6 +76,7 @@ export function SideNav({ route, nightShift, blocked }: { route: Route; nightShi
       )}
       {item("dashboard", "PRs")}
       {item("cluster", "Cluster")}
+      {item("workers", "Workers", null, "Cloudflare Workers")}
       {item(
         "night-shift",
         "Night Shift",

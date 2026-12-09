@@ -17,6 +17,7 @@ pnpm dev          # server with reload + Vite dev server (proxies /api to :7896)
 pnpm test         # Vitest: run matching, events, ETA math, seen diff, labels and reviews, Cluster page
 pnpm typecheck
 pnpm fake-argo    # a stand-in Argo CD API on :7899, for trying the Cluster page
+pnpm fake-cloudflare # a stand-in Cloudflare Workers API on :7898, for trying the Workers page
 ```
 
 ## Cluster page (Argo CD)
@@ -43,6 +44,27 @@ pnpm fake-argo
 
 ```bash
 ARGO_PRD_URL=http://127.0.0.1:7899 ARGO_PRD_TOKEN=fake-token ARGO_NATIVE_CONFIRM=0 pnpm start
+```
+
+## Workers page (Cloudflare)
+
+`/workers` lists the Cloudflare Workers in the account, in Prod, Staging and Other tabs (`production-*` / `*-production`, `staging-*` / `*-staging`, everything else such as `preview-*`). For each Worker it shows the live version's commit and PR, when it was deployed and by whom, a gradual rollout's split, a live rollback, and, in Prod, when the app's Staging Worker runs a different commit. Click a Worker for its last few deployments. The commit comes from the message CI uploads each version with (`Commit: <sha> | By: <login>`), and the PR from GitHub, the same lookup as the Cluster page.
+
+It's read-only: Foreman never deploys or rolls back a Worker. It fetches from Cloudflare only while the page is open (every 2 minutes at most, or on "Refresh"), and caches versions, which never change.
+
+It needs two variables in Doppler project `foreman`:
+
+- `CLOUDFLARE_API_TOKEN`: a token with only **Account → Workers Scripts → Read**.
+- `CLOUDFLARE_ACCOUNT_ID`: the CloudSpot account ID.
+
+Without them the page shows a "not set up" note. To try it without a token:
+
+```bash
+pnpm fake-cloudflare
+```
+
+```bash
+CLOUDFLARE_API_BASE=http://127.0.0.1:7898 CLOUDFLARE_API_TOKEN=fake-token CLOUDFLARE_ACCOUNT_ID=fake pnpm start
 ```
 
 ## Night Shift page

@@ -18,6 +18,7 @@ import { Poller } from "./poller.ts";
 import { PrefsStore } from "./prefs.ts";
 import { loadLinearKey, QueueWatcher, queueRoutes } from "./queue.ts";
 import { SeenStore } from "./store.ts";
+import { loadWorkersConfig, WorkersService, workersRoutes } from "./workers.ts";
 
 const db = openDb();
 const config = loadConfig({ sound: getSetting(db, "sound"), port: getSetting(db, "port") });
@@ -77,6 +78,9 @@ const cluster = new ClusterService({
   // Prod writes also need a click in a native macOS dialog, so a local script can't make one alone.
   nativeConfirm,
 });
+
+// Read-only, and only fetched while the Workers page asks for it.
+const workers = new WorkersService(loadWorkersConfig(), cluster.prs);
 
 const app = new Hono();
 
@@ -188,6 +192,7 @@ hiddenPrRoutes(app, hiddenPrs, origins, () => poller.republish());
 nightShiftRoutes(app, nightShift, origins);
 ideaRoutes(app, ideas, origins);
 queueRoutes(app, queue, origins);
+workersRoutes(app, workers);
 
 // The page polls this and reloads itself when `vite build --watch` writes a new build.
 app.get("/api/build", (c) => {
@@ -214,6 +219,8 @@ serve({ fetch: app.fetch, port: config.port, hostname: "127.0.0.1" }, () => {
   const ns = nightShift.missing();
   console.log(`[night-shift] watching ${nightShift.state().url}${ns.length ? ` (missing ${ns.join(", ")})` : ""}`);
   console.log(`[queue] ${queue.configured ? "watching Linear" : "not configured (missing LINEAR_API_KEY)"}`);
+  const wm = loadWorkersConfig().missing;
+  console.log(`[workers] ${wm.length ? `not configured (missing ${wm.join(", ")})` : "ready"}`);
   poller.start();
   nightShift.start();
   queue.start();
