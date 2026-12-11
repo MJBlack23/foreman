@@ -114,6 +114,10 @@ On the PRs page, each open PR's Linear ticket chip shows the ticket's status, an
 
 It needs `LINEAR_API_KEY`, a personal Linear key, in Doppler project `foreman`. Read access is enough for the page; "Send to Night-Shift" also needs Write. Without it the page shows a "not set up" note.
 
+## Themes
+
+Settings, at the bottom of the side nav, picks the look: four dark themes (Graphite, Terminal, Synthwave, Mission Control) and three light ones (Paper, Nordic, Sorbet), or "Match the system", which is Graphite when macOS is dark and Nordic when it's light. A pick applies at once and is kept in this browser (`foreman.theme` in local storage). The themes live in `web/src/themes.css`; each sets the colour, font and corner tokens that `styles.css` reads.
+
 ## Data
 
 Everything the app remembers is in `foreman.db`, a SQLite database in the project root (git-ignored). `FOREMAN_DB` points it somewhere else. It uses Node's built-in `node:sqlite`, so there's nothing native to install.

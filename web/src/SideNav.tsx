@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { Overall } from "../../core/nightShift.ts";
 import { type Route, RouteLink } from "./router.tsx";
+import { ThemeDialog } from "./ThemeDialog.tsx";
 
 const NS_DOT: Record<Overall, string> = {
   ok: "Night Shift is healthy",
@@ -61,6 +62,7 @@ export function SideNav({ route, nightShift, blocked }: { route: Route; nightShi
       {extra}
     </RouteLink>
   );
+  const [settings, setSettings] = useState(false);
   return (
     <nav className="sidenav" aria-label="Pages">
       {item("ideas", "Ideas")}
@@ -83,6 +85,14 @@ export function SideNav({ route, nightShift, blocked }: { route: Route; nightShi
         nightShift && <span className={`ns-dot ${nightShift}`} aria-label={NS_DOT[nightShift]} role="img" />,
         nightShift ? NS_DOT[nightShift] : undefined,
       )}
+      <button className="sidenav-settings" onClick={() => setSettings(true)} aria-haspopup="dialog" title="Settings: theme">
+        <Icon>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
+        </Icon>
+        <span className="sidenav-label">Settings</span>
+      </button>
+      {settings && <ThemeDialog onClose={() => setSettings(false)} />}
     </nav>
   );
 }

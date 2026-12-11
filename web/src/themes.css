@@ -1,0 +1,171 @@
+/*
+ * Themes. Each one sets the colour, type and corner tokens styles.css reads.
+ * They key on [data-theme] on any element, not just <html>, so the theme picker's
+ * preview cards can each show their own theme. web/src/theme.ts sets it on <html>.
+ * Only the base colours are per theme; the tinted backgrounds are mixed from them below.
+ */
+
+[data-theme] {
+  background: var(--bg);
+  color: var(--text);
+  --accent-bg: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  --grey-bg: color-mix(in srgb, var(--muted) 14%, var(--surface));
+  --green-bg: color-mix(in srgb, var(--green) 15%, var(--surface));
+  --red-bg: color-mix(in srgb, var(--red) 13%, var(--surface));
+  --blue-bg: color-mix(in srgb, var(--blue) 14%, var(--surface));
+  --amber-bg: color-mix(in srgb, var(--amber) 16%, var(--surface));
+  --purple-bg: color-mix(in srgb, var(--purple) 14%, var(--surface));
+  --claude-bg: color-mix(in srgb, var(--claude) 14%, var(--surface));
+  --stg: color-mix(in srgb, var(--amber) 55%, var(--red));
+  --stg-bg: color-mix(in srgb, var(--stg) 14%, var(--surface));
+  --brand: var(--accent);
+}
+
+/* ── Dark ─────────────────────────────────────────────────────────────── */
+
+/* Graphite: dark and calm, one violet accent. */
+[data-theme="graphite"] {
+  color-scheme: dark;
+  --bg: #101114; --surface: #17181c; --surface-2: #1d1e23; --border: #26282e; --nav-bg: #0c0d10;
+  --text: #e8e8ec; --muted: #8a8d96;
+  --accent: #8b7cf6; --green: #4cc38a; --amber: #e5b454; --red: #f0616d; --blue: #6aa7ff; --purple: #b49cff; --claude: #e08a65;
+  --topbar: #0c0d10; --topbar-text: #e8e8ec; --topbar-muted: #8a8d96;
+  --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --r-lg: 10px; --r-md: 6px; --r-sm: 4px;
+}
+
+/* Terminal: monospace everything, phosphor green on black, square corners. */
+[data-theme="terminal"] {
+  color-scheme: dark;
+  --bg: #0a0f0a; --surface: #0d140e; --surface-2: #101a11; --border: #1f3a22; --nav-bg: #070b07;
+  --text: #b6f5be; --muted: #5d8f63;
+  --accent: #39ff6a; --green: #39ff6a; --amber: #ffc53d; --red: #ff5f56; --blue: #5fd7ff; --purple: #d78cff; --claude: #ff9f5f;
+  --topbar: #070b07; --topbar-text: #b6f5be; --topbar-muted: #5d8f63;
+  --font: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --r-lg: 0; --r-md: 0; --r-sm: 0;
+}
+[data-theme="terminal"] h1, [data-theme="terminal"] h2, [data-theme="terminal"] .ns-title { text-transform: uppercase; letter-spacing: 0.04em; }
+[data-theme="terminal"] .brand::before { content: ">"; color: var(--accent); }
+[data-theme="terminal"] .stat-value { color: var(--accent); }
+[data-theme="terminal"] .button.primary,
+[data-theme="terminal"] .sidenav a.active .nav-count { color: #04150a; }
+
+/* Synthwave: deep purple, neon magenta and cyan, a soft glow. */
+[data-theme="synthwave"] {
+  color-scheme: dark;
+  --bg: #120b24; --surface: #1b1236; --surface-2: #22174a; --border: #34245e; --nav-bg: #0d0719;
+  --text: #f1e9ff; --muted: #9c8cc4;
+  --accent: #ff3df2; --green: #3dffd0; --amber: #ffd23d; --red: #ff4f7b; --blue: #3dc8ff; --purple: #b98cff; --claude: #ff9a6b;
+  --topbar: #0d0719; --topbar-text: #f1e9ff; --topbar-muted: #9c8cc4;
+  --font: "Avenir Next", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --r-lg: 12px; --r-md: 8px; --r-sm: 6px;
+}
+[data-theme="synthwave"] .ns-title { background: linear-gradient(90deg, #ff3df2, #3dc8ff); -webkit-background-clip: text; background-clip: text; color: transparent; text-transform: uppercase; letter-spacing: 0.04em; }
+[data-theme="synthwave"] .stat-value { color: var(--blue); text-shadow: 0 0 14px color-mix(in srgb, var(--blue) 55%, transparent); }
+[data-theme="synthwave"] .stat-tile, [data-theme="synthwave"] .stat-chart, [data-theme="synthwave"] .pr-row, [data-theme="synthwave"] .status-project {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), 0 0 24px color-mix(in srgb, var(--accent) 9%, transparent);
+}
+[data-theme="synthwave"] .status-bar i { background: linear-gradient(90deg, #ff3df2, #3dc8ff); }
+
+/* Mission Control: navy instrument panel, signal orange, uppercase labels, faint grid. */
+[data-theme="mission"] {
+  color-scheme: dark;
+  --bg: #0b1426; --surface: #0f1b33; --surface-2: #13213d; --border: #203152; --nav-bg: #081021;
+  --text: #dbe5f5; --muted: #7489ab;
+  --accent: #ff7a1a; --green: #29d39a; --amber: #ffb020; --red: #ff4d4d; --blue: #4db3ff; --purple: #a78bfa; --claude: #ff9a5c;
+  --topbar: #081021; --topbar-text: #dbe5f5; --topbar-muted: #7489ab;
+  --font: "DIN Alternate", "Avenir Next Condensed", "Helvetica Neue", system-ui, sans-serif;
+  --r-lg: 4px; --r-md: 3px; --r-sm: 2px;
+}
+:root[data-theme="mission"] body {
+  background-image: linear-gradient(color-mix(in srgb, var(--text) 3%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--text) 3%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+[data-theme="mission"] .ns-title, [data-theme="mission"] .stat-label, [data-theme="mission"] .kanban-col-head,
+[data-theme="mission"] .status-picker-label, [data-theme="mission"] .tabs button { text-transform: uppercase; letter-spacing: 0.08em; }
+[data-theme="mission"] .stat-value { font-family: var(--mono, ui-monospace, Menlo, monospace); font-weight: 500; color: var(--accent); }
+[data-theme="mission"] .sidenav a.active { box-shadow: inset 2px 0 0 var(--accent); }
+
+/* ── Light ────────────────────────────────────────────────────────────── */
+
+/* Paper: editorial. Cream, serif type, hairlines, one brick-red accent. */
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f7f3ea; --surface: #fffdf8; --surface-2: #f3eee3; --border: #e2dacb; --nav-bg: #f1ebdf;
+  --text: #1f1b16; --muted: #7d7466;
+  --accent: #b3402c; --green: #3d7a4a; --amber: #a86b12; --red: #c0392b; --blue: #2f5d8a; --purple: #6b4c9a; --claude: #c15f3c;
+  --topbar: #f1ebdf; --topbar-text: #1f1b16; --topbar-muted: #7d7466;
+  --font: "Iowan Old Style", "Palatino", Georgia, serif;
+  --r-lg: 3px; --r-md: 2px; --r-sm: 2px;
+}
+[data-theme="paper"] .stat-label, [data-theme="paper"] .status-picker-label, [data-theme="paper"] .kanban-col-head { text-transform: uppercase; letter-spacing: 0.1em; font-size: 11px; }
+[data-theme="paper"] .stat-label { color: var(--muted); }
+[data-theme="paper"] .stat-value { font-weight: 400; }
+[data-theme="paper"] .sidenav a.active { background: transparent; box-shadow: inset 2px 0 0 var(--accent); }
+
+/* Nordic: cool, light and airy, soft shadows, a calm blue. */
+[data-theme="nordic"] {
+  color-scheme: light;
+  --bg: #eef2f6; --surface: #ffffff; --surface-2: #f3f6f9; --border: #dde3ea; --nav-bg: #e4eaf1;
+  --text: #1c2733; --muted: #6b7a8c;
+  --accent: #3e7bd6; --green: #2f9e78; --amber: #b9770e; --red: #d9534f; --blue: #3e7bd6; --purple: #7c5cd6; --claude: #c15f3c;
+  --topbar: #ffffff; --topbar-text: #1c2733; --topbar-muted: #6b7a8c;
+  --font: "Avenir Next", "Avenir", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --r-lg: 14px; --r-md: 9px; --r-sm: 6px;
+}
+[data-theme="nordic"] .stat-tile, [data-theme="nordic"] .stat-chart, [data-theme="nordic"] .pr-row, [data-theme="nordic"] .status-project {
+  box-shadow: 0 1px 2px rgba(28, 39, 51, 0.06), 0 4px 14px rgba(28, 39, 51, 0.05);
+}
+[data-theme="nordic"] .sidenav a.active { background: var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+
+/* Sorbet: friendly pastel, big round corners, lavender and violet. */
+[data-theme="sorbet"] {
+  color-scheme: light;
+  --bg: #fbf7ff; --surface: #ffffff; --surface-2: #f7f2fd; --border: #ece3f7; --nav-bg: #f3ecff;
+  --text: #2a2140; --muted: #867aa1;
+  --accent: #7a5cff; --green: #1fb57a; --amber: #d9821a; --red: #f2557a; --blue: #3fa9f5; --purple: #7a5cff; --claude: #f08a5d;
+  --topbar: #f3ecff; --topbar-text: #2a2140; --topbar-muted: #867aa1;
+  --font: "Avenir Next", "Nunito", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --r-lg: 18px; --r-md: 12px; --r-sm: 8px;
+}
+[data-theme="sorbet"] .stat-value { color: var(--accent); }
+[data-theme="sorbet"] .sidenav a.active { background: var(--accent); color: #fff; }
+[data-theme="sorbet"] .sidenav a.active .nav-count { background: #fff; }
+[data-theme="sorbet"] .stat-tile, [data-theme="sorbet"] .stat-chart, [data-theme="sorbet"] .pr-row, [data-theme="sorbet"] .status-project { box-shadow: 0 6px 20px rgba(122, 92, 255, 0.08); }
+
+/* ── Settings button and theme picker ─────────────────────────────────── */
+
+.sidenav-settings { margin-top: auto; display: flex; align-items: center; gap: 10px; padding: 7px 10px; border: 0; border-radius: var(--r-md, 7px); background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-align: left; }
+.sidenav-settings:hover { color: var(--text); background: var(--grey-bg); }
+@media (max-width: 760px) { .sidenav-settings { margin-top: 0; margin-left: auto; padding: 6px 10px; gap: 6px; } }
+
+.theme-dialog { width: min(720px, 100%); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-lg, 14px); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35); max-height: calc(100vh - 32px); overflow: auto; }
+.theme-dialog-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px 4px; }
+.theme-dialog-head h2 { margin: 0; font-size: 18px; }
+.theme-dialog-head .button { margin-left: auto; }
+.theme-dialog-body { padding: 8px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
+.theme-group-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 4px 0 8px; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.theme-option { display: flex; flex-direction: column; gap: 0; padding: 0; border: 2px solid var(--border); border-radius: var(--r-md, 10px); background: none; cursor: pointer; overflow: hidden; text-align: left; font: inherit; color: var(--text); }
+.theme-option:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
+.theme-option[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent); }
+.theme-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-option-name { display: flex; align-items: center; gap: 6px; padding: 7px 10px; font-size: 13px; font-weight: 600; background: var(--surface); color: var(--text); border-top: 1px solid var(--border); }
+.theme-option-name .check { margin-left: auto; color: var(--accent); }
+
+/* A tiny screen drawn in the option's own theme. */
+.theme-preview { display: grid; grid-template-columns: 26px 1fr; height: 74px; font-family: var(--font, system-ui); }
+.theme-preview-nav { background: var(--nav-bg, var(--surface)); border-right: 1px solid var(--border); display: flex; flex-direction: column; gap: 4px; padding: 7px 5px; }
+.theme-preview-nav i { height: 4px; border-radius: 2px; background: var(--muted); opacity: 0.5; }
+.theme-preview-nav i.on { background: var(--accent); opacity: 1; }
+.theme-preview-main { background: var(--bg); padding: 7px; display: flex; flex-direction: column; gap: 5px; }
+.theme-preview-title { font-size: 11px; font-weight: 700; color: var(--text); line-height: 1; }
+.theme-preview-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; flex: 1; }
+.theme-preview-card { background: var(--surface); border: 1px solid var(--border); border-radius: min(var(--r-md, 6px), 6px); padding: 4px; display: flex; flex-direction: column; gap: 3px; }
+.theme-preview-card b { height: 4px; width: 70%; border-radius: 2px; background: var(--text); opacity: 0.8; }
+.theme-preview-card span { display: flex; gap: 3px; }
+.theme-preview-card span i { height: 5px; width: 14px; border-radius: 3px; }
+.theme-auto { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 2px solid var(--border); border-radius: var(--r-md, 10px); background: none; cursor: pointer; font: inherit; color: var(--text); text-align: left; }
+.theme-auto[aria-checked="true"] { border-color: var(--accent); }
+.theme-auto .check { margin-left: auto; color: var(--accent); }
