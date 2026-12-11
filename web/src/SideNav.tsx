@@ -21,7 +21,7 @@ const ICONS: Record<Exclude<Route, "notifications">, ReactNode> = {
       <path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" />
     </Icon>
   ),
-  queue: (
+  status: (
     <Icon>
       <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
     </Icon>
@@ -65,8 +65,8 @@ export function SideNav({ route, nightShift, blocked }: { route: Route; nightShi
     <nav className="sidenav" aria-label="Pages">
       {item("ideas", "Ideas")}
       {item(
-        "queue",
-        "Queue",
+        "status",
+        "Status",
         blocked ? (
           <span className="nav-count warn" aria-label={`${blocked} blocked, waiting on you`}>
             {blocked}

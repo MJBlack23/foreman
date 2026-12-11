@@ -1,6 +1,6 @@
 import { type AnchorHTMLAttributes, useEffect, useState } from "react";
 
-export type Route = "dashboard" | "notifications" | "cluster" | "night-shift" | "ideas" | "queue" | "workers";
+export type Route = "dashboard" | "notifications" | "cluster" | "night-shift" | "ideas" | "status" | "workers";
 
 const toRoute = (path: string): Route =>
   path.startsWith("/notifications")
@@ -11,8 +11,8 @@ const toRoute = (path: string): Route =>
         ? "night-shift"
         : path.startsWith("/ideas")
           ? "ideas"
-          : path.startsWith("/queue")
-            ? "queue"
+          : path.startsWith("/status") || path.startsWith("/queue")
+            ? "status"
             : path.startsWith("/workers")
               ? "workers"
               : "dashboard";

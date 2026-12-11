@@ -1,6 +1,6 @@
-import { type CSSProperties, Fragment, useEffect, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useState } from "react";
 import { formatAgo } from "../../core/pr.ts";
-import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, sendDisabledReason, withNightShift } from "../../core/queue.ts";
+import { buildBoard, isBlockedState, type MilestoneInfo, type ProjectBoard, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, sendDisabledReason, withNightShift } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink } from "./router.tsx";
 import { Ext, shortDate } from "./ui.tsx";
@@ -14,18 +14,19 @@ const PRIORITY: Record<number, { text: string; tone: string }> = {
   4: { text: "Low", tone: "grey" },
 };
 
-/** /queue: Linear issues assigned to me (or in projects I lead) that don't have an open PR yet. */
+/** /status: Linear issues assigned to me (or in projects I lead) that don't have an open PR yet, one board per project, milestones as swim lanes. */
 export function QueuePage({ state, connected, now }: { state: QueueState | null; connected: boolean; now: number }) {
   const toasts = useToasts();
   const [refreshing, setRefreshing] = useState(false);
   const [via, setVia] = useState<Via>("all");
   const collapsed = useCollapsed();
+  const [picked, setPicked] = usePicked();
   const [sending, setSending] = useState<Set<string>>(new Set());
 
   // Same count as the nav pill: blocked tickets waiting on me.
   const blocked = state?.blocked.length ?? 0;
   useEffect(() => {
-    document.title = blocked ? `(${blocked}) Queue · Foreman` : "Queue · Foreman";
+    document.title = blocked ? `(${blocked}) Status · Foreman` : "Status · Foreman";
   }, [blocked]);
 
   if (!state) return <p className="muted">{connected ? "Loading…" : "Connecting to the Foreman server…"}</p>;
@@ -33,7 +34,7 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
   if (!state.configured) {
     return (
       <div className="queue">
-        <h1 className="ns-title">Queue</h1>
+        <h1 className="ns-title">Status</h1>
         <div className="banner warn">
           The server is missing <code>LINEAR_API_KEY</code>. Add a read-only personal Linear key to Doppler project <code>foreman</code> and restart Foreman.
         </div>
@@ -90,12 +91,25 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
   const hasProject = state.items.some((i) => i.via === "project");
   const shown = state.items.filter((i) => via === "all" || i.via === via);
   const busy = refreshing || state.polling;
-  const board = buildBoard(shown);
+  const boards = buildBoard(shown);
+  // A saved pick that has gone (project finished, or filtered out) falls back to the first project.
+  const current = picked !== null && (picked === ALL || boards.some((b) => b.key === picked)) ? picked : (boards[0]?.key ?? ALL);
+  const visible = current === ALL ? boards : boards.filter((b) => b.key === current);
+  const card = (i: QueueItem) => (
+    <QueueCard
+      key={i.id}
+      item={i}
+      now={now}
+      sending={sending.has(i.id)}
+      onCopyBranch={(b) => copy(b, `Copied ${b}`)}
+      onSend={() => sendToNightShift(i)}
+    />
+  );
 
   return (
     <div className="queue">
       <div className="cluster-head">
-        <h1 className="ns-title">Queue</h1>
+        <h1 className="ns-title">Status</h1>
         <span className="pill grey">{shown.filter((i) => !i.openPr).length} without a PR</span>
         <span className="muted small">
           {state.polledAt ? `Linear checked ${formatAgo(state.polledAt, now)}` : "Checking Linear…"}
@@ -140,54 +154,28 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
         </div>
       )}
 
-      {board.lanes.length > 0 && (
-        <div className="kanban" style={{ "--cols": board.columns.length } as CSSProperties}>
-          {board.columns.map((c) => (
-            <div key={c.name} className="kanban-col-head" role="columnheader">
-              <span className="queue-state-dot" style={{ background: c.color }} aria-hidden />
-              {c.name}
-              <span className="muted small">{board.lanes.reduce((n, l) => n + l.cells[board.columns.indexOf(c)]!.length, 0)}</span>
-            </div>
-          ))}
-          {board.lanes.map((lane) => {
-            const key = `lane:${lane.project?.url ?? "none"}`;
-            const folded = collapsed.has(key);
-            return (
-              <Fragment key={key}>
-                <div className="kanban-lane-head">
-                  <button
-                    className={`queue-fold ${folded ? "collapsed" : ""}`}
-                    onClick={() => collapsed.toggle(key)}
-                    aria-expanded={!folded}
-                    aria-label={`${folded ? "Show" : "Hide"} ${lane.project?.name ?? "issues with no project"}`}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
-                  <ProjectIcon />
-                  {lane.project ? <Ext href={lane.project.url}>{lane.project.name}</Ext> : <span>No project</span>}
-                  <span className="muted small">{lane.count}</span>
-                  {lane.project?.status && <span className="pill grey">{lane.project.status.name}</span>}
-                </div>
-                {!folded &&
-                  lane.cells.map((cell, n) => (
-                    <ul key={board.columns[n]!.name} className="kanban-cell" aria-label={`${lane.project?.name ?? "No project"}, ${board.columns[n]!.name}`}>
-                      {cell.map((i) => (
-                        <QueueCard
-                          key={i.id}
-                          item={i}
-                          now={now}
-                          sending={sending.has(i.id)}
-                          onCopyBranch={(b) => copy(b, `Copied ${b}`)}
-                          onSend={() => sendToNightShift(i)}
-                        />
-                      ))}
-                    </ul>
-                  ))}
-              </Fragment>
-            );
-          })}
+      {boards.length > 0 && (
+        <div className="status-layout">
+          <nav className="status-picker" aria-label="Projects">
+            <div className="status-picker-label">Projects</div>
+            <PickButton active={current === ALL} onClick={() => setPicked(ALL)} label="All projects" count={shown.length} />
+            {boards.map((b) => (
+              <PickButton
+                key={b.key}
+                active={current === b.key}
+                onClick={() => setPicked(b.key)}
+                label={b.project?.name ?? "No project"}
+                count={b.count}
+                tone={b.project ? projectTone(b.project.status?.type) : "none"}
+                title={b.project?.status?.name}
+              />
+            ))}
+          </nav>
+          <div className="status-boards">
+            {visible.map((b) => (
+              <ProjectSection key={b.key} board={b} now={now} collapsed={collapsed} card={card} />
+            ))}
+          </div>
         </div>
       )}
       <Toasts items={toasts.items} onDismiss={toasts.dismiss} />
@@ -195,9 +183,156 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
   );
 }
 
+const ALL = "*";
+const PICKED_KEY = "foreman.status.project";
+
+/** Linear project status → the dot's colour in the picker. */
+const projectTone = (type: string | undefined) =>
+  type === "started" ? "info" : type === "paused" ? "warn" : type === "planned" ? "ok" : "grey";
+
+const pct = (p: number | null | undefined) => (p == null ? null : Math.round(p * 100));
+
+function PickButton({ active, onClick, label, count, tone, title }: { active: boolean; onClick: () => void; label: string; count: number; tone?: string; title?: string }) {
+  return (
+    <button className={`status-pick ${active ? "active" : ""}`} onClick={onClick} aria-pressed={active} title={title}>
+      {tone && <span className={`status-pick-dot ${tone}`} aria-hidden />}
+      <span className="status-pick-label">{label}</span>
+      <span className="status-pick-count">{count}</span>
+    </button>
+  );
+}
+
+function Progress({ value, className = "" }: { value: number | null; className?: string }) {
+  if (value == null) return null;
+  return (
+    <>
+      <span className={`status-bar ${className}`} role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}>
+        <i style={{ width: `${value}%` }} />
+      </span>
+      <span className="muted small">{value}%</span>
+    </>
+  );
+}
+
+function FoldButton({ folded, onClick, label }: { folded: boolean; onClick: () => void; label: string }) {
+  return (
+    <button className={`queue-fold ${folded ? "collapsed" : ""}`} onClick={onClick} aria-expanded={!folded} aria-label={`${folded ? "Show" : "Hide"} ${label}`}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
+  );
+}
+
+/** One project: a header with its status and progress, then its board with a swim lane per milestone. */
+function ProjectSection({
+  board: b,
+  now,
+  collapsed,
+  card,
+}: {
+  board: ProjectBoard;
+  now: number;
+  collapsed: ReturnType<typeof useCollapsed>;
+  card: (i: QueueItem) => ReactNode;
+}) {
+  const key = `project:${b.key}`;
+  const folded = collapsed.has(key);
+  const p = b.project;
+  const name = p?.name ?? "No project";
+  const onlyLane = b.lanes.length === 1 && !b.lanes[0]!.milestone;
+  return (
+    <section className={`status-project ${folded ? "folded" : ""}`} aria-label={name}>
+      <div className="status-project-head">
+        <FoldButton folded={folded} onClick={() => collapsed.toggle(key)} label={name} />
+        <ProjectIcon />
+        <h2>{p ? <Ext href={p.url}>{p.name}</Ext> : <span className="muted">No project</span>}</h2>
+        {p?.status && <span className={`pill ${projectTone(p.status.type)}`}>{p.status.name}</span>}
+        <span className="muted small">
+          {b.count} issue{b.count === 1 ? "" : "s"}
+          {p?.lead && ` · Lead: ${p.ledByMe ? "you" : p.lead}`}
+          {p?.targetDate && ` · target ${shortDate(p.targetDate)}`}
+        </span>
+        {p && (
+          <span className="status-project-progress">
+            <Progress value={pct(p.progress)} />
+          </span>
+        )}
+      </div>
+      {!folded && (
+        <div className="kanban" style={{ "--cols": b.columns.length } as CSSProperties}>
+          {b.columns.map((c, n) => (
+            <div key={c.name} className="kanban-col-head" role="columnheader">
+              <span className="queue-state-dot" style={{ background: c.color }} aria-hidden />
+              {c.name}
+              <span className="muted small">{b.lanes.reduce((sum, l) => sum + l.cells[n]!.length, 0)}</span>
+            </div>
+          ))}
+          {b.lanes.map((lane) => {
+            const laneKey = `milestone:${b.key}:${lane.milestone?.id ?? "none"}`;
+            // Milestones start folded: the saved key marks the ones opened.
+            const laneFolded = !onlyLane && !collapsed.has(`open:${laneKey}`);
+            const laneName = lane.milestone?.name ?? "No milestone";
+            return (
+              <Fragment key={laneKey}>
+                {!onlyLane && (
+                  <MilestoneHead milestone={lane.milestone} count={lane.count} now={now} folded={laneFolded} onFold={() => collapsed.toggle(`open:${laneKey}`)} />
+                )}
+                {!laneFolded &&
+                  lane.cells.map((cell, n) => (
+                    <ul key={b.columns[n]!.name} className="kanban-cell" aria-label={`${name}, ${laneName}, ${b.columns[n]!.name}`}>
+                      {cell.map(card)}
+                    </ul>
+                  ))}
+              </Fragment>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MilestoneHead({ milestone: m, count, now, folded, onFold }: { milestone: MilestoneInfo | null; count: number; now: number; folded: boolean; onFold: () => void }) {
+  const overdue = m?.targetDate && Date.parse(m.targetDate) < now && (m.progress ?? 0) < 1;
+  return (
+    <div className="kanban-lane-head">
+      <FoldButton folded={folded} onClick={onFold} label={m?.name ?? "issues with no milestone"} />
+      {m ? <span className="status-milestone-icon" aria-hidden /> : <span className="muted" aria-hidden>—</span>}
+      <button className="status-milestone-name" onClick={onFold} aria-expanded={!folded}>
+        {m?.name ?? "No milestone"}
+      </button>
+      <span className="muted small">{count}</span>
+      {m?.targetDate && <span className={`pill ${overdue ? "bad" : "grey"}`}>{overdue ? "overdue" : "due"} {shortDate(m.targetDate)}</span>}
+      {m && <Progress value={pct(m.progress)} className="milestone" />}
+    </div>
+  );
+}
+
+/** The project picked on the left (or ALL). Kept in this browser only. */
+function usePicked(): [string | null, (key: string) => void] {
+  // null until something is picked. Not "": that's the no-project board's key.
+  const [picked, setPicked] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(PICKED_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const set = (key: string) => {
+    setPicked(key);
+    try {
+      localStorage.setItem(PICKED_KEY, key);
+    } catch {
+      // Blocked storage: the pick still holds until reload.
+    }
+  };
+  return [picked, set];
+}
+
 const COLLAPSED_KEY = "foreman.queue.collapsed";
 
-/** Which swim lanes are folded ("lane:<project url>"). Kept in this browser only. */
+/** Which projects are folded ("project:<url>") and which milestone lanes are opened ("open:milestone:<project url>:<id>"; they start folded). Kept in this browser only. */
 function useCollapsed() {
   const [set, setSet] = useState<Set<string>>(() => {
     try {

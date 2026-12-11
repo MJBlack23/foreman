@@ -706,7 +706,7 @@ button.tag:hover { color: var(--text); }
 @media (max-width: 1000px) { .idea-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .idea-board { grid-template-columns: 1fr; } .idea-fields { grid-template-columns: 1fr; } }
 
-/* ── Queue page ─────────────────────────────────────────────────────────── */
+/* ── Status page (was Queue) ─────────────────────────────────────────────────────────── */
 .queue { display: flex; flex-direction: column; gap: 14px; }
 .queue-filter { display: flex; gap: 6px; flex-wrap: wrap; }
 .queue-filter .tag { cursor: pointer; }
@@ -717,7 +717,7 @@ button.tag:hover { color: var(--text); }
 .queue-branch code { font-size: 11px; }
 .small-btn { font-size: 12px; padding: 3px 9px; }
 
-/* Status columns × project swim lanes. On narrow screens it scrolls sideways (and the headers stop sticking). */
+/* Status columns × milestone swim lanes, one board per project. On narrow screens it scrolls sideways (and the headers stop sticking). */
 .kanban { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 0 10px; }
 @media (max-width: 1000px) {
   .kanban { grid-template-columns: repeat(var(--cols), minmax(240px, 1fr)); overflow-x: auto; padding-bottom: 6px; }
@@ -789,3 +789,39 @@ button.tag:hover { color: var(--text); }
 .kanban-blocker { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kanban-blocker:hover { color: var(--blue); }
 .kanban-blocker-id { font-weight: 600; }
+
+/* Project picker down the left, the picked project's board (or all of them) on the right. */
+.status-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 18px; align-items: start; }
+.status-picker { position: sticky; top: 64px; display: flex; flex-direction: column; gap: 2px; }
+.status-picker-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); padding: 4px 10px 6px; }
+.status-pick { display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; text-align: left; padding: 7px 10px; border-radius: 6px; cursor: pointer; min-width: 0; }
+.status-pick:hover { background: var(--grey-bg); }
+.status-pick.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.status-pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-pick-count { margin-left: auto; font-size: 12px; color: var(--muted); font-weight: 500; }
+.status-pick-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
+.status-pick-dot.info { background: var(--blue); }
+.status-pick-dot.warn { background: var(--amber); }
+.status-pick-dot.ok { background: var(--green); }
+.status-pick-dot.none { background: var(--grey-bg); border: 1px solid var(--border); }
+.status-boards { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.status-project { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 0 14px 14px; min-width: 0; }
+.status-project.folded { padding-bottom: 0; }
+.status-project .kanban-col-head { background: var(--surface); }
+.status-project-head { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; padding: 12px 2px; }
+.status-project-head h2 { font-size: 16px; margin: 0; }
+.status-project-head h2 a { color: var(--text); }
+.status-project-progress { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.status-bar { width: 120px; height: 6px; border-radius: 3px; background: var(--grey-bg); overflow: hidden; display: inline-block; }
+.status-bar i { display: block; height: 100%; background: var(--green); }
+.status-bar.milestone { width: 70px; height: 4px; }
+.status-bar.milestone i { background: var(--purple); }
+.status-milestone-icon { width: 9px; height: 9px; transform: rotate(45deg); border: 2px solid var(--purple); border-radius: 2px; flex-shrink: 0; }
+@media (max-width: 800px) {
+  .status-layout { grid-template-columns: minmax(0, 1fr); }
+  .status-picker { position: static; flex-direction: row; overflow-x: auto; }
+  .status-picker-label { display: none; }
+  .status-pick { flex-shrink: 0; }
+}
+.status-milestone-name { border: 0; background: none; padding: 0; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
+.status-milestone-name:hover { color: var(--blue); }

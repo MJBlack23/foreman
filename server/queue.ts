@@ -36,7 +36,8 @@ const ISSUES_QUERY = `query Queue($after: String) {
       createdAt updatedAt startedAt
       state { name type color position }
       team { key }
-      project { name url lead { isMe } status { name type } }
+      project { name url progress targetDate lead { isMe name displayName } status { name type } }
+      projectMilestone { id name targetDate progress sortOrder }
       cycle { number endsAt }
       assignee { name displayName isMe }
       parent { identifier title url state { name type } }
@@ -209,9 +210,9 @@ export class QueueWatcher {
     const issue = this.issues.find((i) => i.id === issueId);
     if (!issue) throw new HttpError(404, `${issueId} isn't in the queue.`);
     if (withNightShift(issue)) return { result: "already" };
-    if (this.sending.has(issueId)) return { result: "busy" };
     const off = sendDisabledReason(issue.state);
     if (off) throw new HttpError(409, `${off}: sending to night-shift is off for To Do and In Progress tickets.`);
+    if (this.sending.has(issueId)) return { result: "busy" };
     this.sending.add(issueId);
     try {
       const labelId = await this.nightShiftLabel(key, issue.team);

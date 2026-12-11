@@ -33,6 +33,7 @@ const issue = (id: string, over: Partial<LinearIssue> = {}): LinearIssue => ({
   state: { name: "To Do", type: "unstarted", color: "#ccc" },
   team: "PLAT",
   project: null,
+  milestone: null,
   cycle: null,
   assignee: { name: "matt", isMe: true },
   parent: null,
@@ -85,6 +86,20 @@ describe("parseIssue", () => {
     expect(i.blockedBy).toEqual([]);
   });
 
+  it("maps the project's progress and the issue's milestone", () => {
+    const i = parseIssue({
+      identifier: "PLAT-3",
+      title: "T",
+      url: "u",
+      state: { name: "To Do", type: "unstarted" },
+      project: { name: "P", url: "pu", progress: 0.4, targetDate: "2027-01-15", lead: { isMe: false, name: "Dana D", displayName: "dana" } },
+      projectMilestone: { id: "m1", name: "Beta", targetDate: "2026-12-19", progress: 25, sortOrder: 3 },
+    });
+    expect(i.project).toMatchObject({ lead: "dana", progress: 0.4, targetDate: "2027-01-15" });
+    expect(i.milestone).toEqual({ id: "m1", name: "Beta", targetDate: "2026-12-19", progress: 0.25, sortOrder: 3 });
+    expect(parseIssue({ identifier: "X-1", title: "", url: "", state: {} }).milestone).toBeNull();
+  });
+
   it("lists open blockers from inverse \"blocks\" relations", () => {
     const rel = (type: string, id: string, stateType: string) => ({
       type,
@@ -113,6 +128,16 @@ describe("parseIssue", () => {
   });
 });
 
+describe("sendDisabledReason", () => {
+  it("is off for To Do and In Progress only", () => {
+    expect(sendDisabledReason({ name: "To Do (Sprint Backlog)", type: "unstarted" })).toBe("It's already in To Do (Sprint Backlog)");
+    expect(sendDisabledReason({ name: "Todo", type: "unstarted" })).toBe("It's already in Todo");
+    expect(sendDisabledReason({ name: "In Progress", type: "started" })).toBe("It's In Progress");
+    for (const [name, type] of [["Ready", "unstarted"], ["Blocked", "started"], ["Nightshift Waiting", "started"], ["In Review", "started"]])
+      expect(sendDisabledReason({ name: name!, type: type! })).toBeNull();
+  });
+});
+
 describe("branch matching", () => {
   it("matches the id as a whole token", () => {
     expect(branchMatches("PLAT-2104", "feature/plat-2104-thing")).toBe(true);
@@ -128,16 +153,6 @@ describe("branch matching", () => {
     expect(pickBranch(i, [b, branch("matt/plat-5-thing", daysAgo(9))])?.name).toBe("matt/plat-5-thing");
     expect(pickBranch(i, [branch("plat-50")])).toBeNull();
   });
-describe("sendDisabledReason", () => {
-  it("is off for To Do and In Progress only", () => {
-    expect(sendDisabledReason({ name: "To Do (Sprint Backlog)", type: "unstarted" })).toBe("It's already in To Do (Sprint Backlog)");
-    expect(sendDisabledReason({ name: "Todo", type: "unstarted" })).toBe("It's already in Todo");
-    expect(sendDisabledReason({ name: "In Progress", type: "started" })).toBe("It's In Progress");
-    for (const [name, type] of [["Ready", "unstarted"], ["Blocked", "started"], ["Nightshift Waiting", "started"], ["In Review", "started"]])
-      expect(sendDisabledReason({ name: name!, type: type! })).toBeNull();
-  });
-});
-
 });
 
 describe("buildQueue", () => {
@@ -217,32 +232,53 @@ describe("in-review tickets with a PR", () => {
     });
     expect(items.map((i) => [i.id, i.openPr?.number, i.stale])).toEqual([["A-1", 77, false]]);
     expect(withPr).toBe(1);
-    expect(buildBoard(items).columns.map((c) => c.name)).toEqual(["In Review"]);
+    expect(buildBoard(items)[0]!.columns.map((c) => c.name)).toEqual(["In Review"]);
   });
 });
 
 describe("buildBoard", () => {
   const proj = (name: string, type = "started") => ({ name, url: `https://linear.app/p/${name}`, ledByMe: false, status: { name: type, type } });
+  const ms = (id: string, sortOrder: number | null = null, targetDate: string | null = null) => ({ id, name: `M ${id}`, targetDate, progress: 0.5, sortOrder });
   const board = (issues: LinearIssue[]) => buildBoard(build(issues).items);
 
   it("makes a column per state, Blocked first, then in workflow order", () => {
     const b = board([issue("A-1", started("Blocked")), issue("A-2", started()), issue("A-3"), issue("A-4", { state: { name: "Backlog", type: "backlog", color: "" } })]);
-    expect(b.columns.map((c) => c.name)).toEqual(["Blocked", "Backlog", "To Do", "In Progress"]);
+    expect(b[0]!.columns.map((c) => c.name)).toEqual(["Blocked", "Backlog", "To Do", "In Progress"]);
   });
 
-  it("makes a lane per project, active projects first and no-project last", () => {
+  it("makes a board per project, active projects first and no-project last", () => {
     const b = board([issue("A-1"), issue("A-2", { project: proj("paused", "paused") }), issue("A-3", { project: proj("live") }), issue("A-4", { project: proj("live") })]);
-    expect(b.lanes.map((l) => [l.project?.name ?? null, l.count])).toEqual([["live", 2], ["paused", 1], [null, 1]]);
+    expect(b.map((p) => [p.project?.name ?? null, p.count])).toEqual([["live", 2], ["paused", 1], [null, 1]]);
+  });
+
+  it("gives every project the same columns, so In Review shows even where nothing is in review", () => {
+    const b = board([issue("A-1", { ...started("In Review"), project: proj("a") }), issue("A-2", { project: proj("b") })]);
+    expect(b.map((p) => p.columns.map((c) => c.name))).toEqual([
+      ["To Do", "In Review"],
+      ["To Do", "In Review"],
+    ]);
+    expect(b[1]!.lanes[0]!.cells.map((c) => c.map((i) => i.id))).toEqual([["A-2"], []]);
+  });
+
+  it("makes a swim lane per milestone, in Linear's order, with no-milestone last", () => {
+    const p = proj("live");
+    const b = board([
+      issue("A-1", { project: p }),
+      issue("A-2", { project: p, milestone: ms("m2", 2) }),
+      issue("A-3", { project: p, milestone: ms("m1", 1) }),
+      issue("A-4", { project: p, milestone: ms("m2", 2) }),
+    ]);
+    expect(b[0]!.lanes.map((l) => [l.milestone?.id ?? null, l.count])).toEqual([["m1", 1], ["m2", 2], [null, 1]]);
   });
 
   it("orders cards by ticket number, not as text", () => {
     const b = board([issue("A-100"), issue("A-99"), issue("A-7", { priority: 1 })]);
-    expect(b.lanes[0]!.cells[0]!.map((i) => i.id)).toEqual(["A-7", "A-99", "A-100"]);
+    expect(b[0]!.lanes[0]!.cells[0]!.map((i) => i.id)).toEqual(["A-7", "A-99", "A-100"]);
   });
 
   it("lines cells up with columns", () => {
     const b = board([issue("A-1", started()), issue("A-2")]);
-    expect(b.lanes[0]!.cells.map((c) => c.map((i) => i.id))).toEqual([["A-2"], ["A-1"]]);
+    expect(b[0]!.lanes[0]!.cells.map((c) => c.map((i) => i.id))).toEqual([["A-2"], ["A-1"]]);
   });
 });
 

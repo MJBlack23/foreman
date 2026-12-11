@@ -1,4 +1,4 @@
-// Queue tab: the pure parts. Linear is the source of truth; this decides which
+// Status tab (was Queue): the pure parts. Linear is the source of truth; this decides which
 // issues are queued work without a PR and which lane each one goes in.
 
 /** The label night-shift watches for. Each Linear team has its own copy. */
@@ -49,7 +49,9 @@ export interface LinearIssue {
   /** `position` is Linear's order within the team's workflow, when known. */
   state: { name: string; type: string; color: string; position?: number };
   team: string | null;
-  project: { name: string; url: string; ledByMe: boolean; status: { name: string; type: string } | null } | null;
+  project: ProjectInfo | null;
+  /** The project milestone it sits in, if any. */
+  milestone: MilestoneInfo | null;
   cycle: { number: number; endsAt: string } | null;
   assignee: { name: string; isMe: boolean } | null;
   parent: IssueRef | null;
@@ -57,6 +59,28 @@ export interface LinearIssue {
   blockedBy: IssueRef[];
   labels: string[];
   prs: LinkedPr[];
+}
+
+export interface ProjectInfo {
+  name: string;
+  url: string;
+  ledByMe: boolean;
+  status: { name: string; type: string } | null;
+  /** Lead's display name. */
+  lead?: string | null;
+  /** 0–1, as Linear works it out. */
+  progress?: number | null;
+  targetDate?: string | null;
+}
+
+export interface MilestoneInfo {
+  id: string;
+  name: string;
+  targetDate: string | null;
+  /** 0–1 (Linear sends percent; parseIssue scales it). */
+  progress: number | null;
+  /** Linear's order within the project. */
+  sortOrder: number | null;
 }
 
 /** Enough of another issue to show and link it. */
@@ -179,6 +203,19 @@ export function parseIssue(n: Raw): LinearIssue {
           url: n.project.url,
           ledByMe: !!n.project.lead?.isMe,
           status: n.project.status ? { name: n.project.status.name, type: n.project.status.type } : null,
+          lead: n.project.lead ? n.project.lead.displayName || n.project.lead.name || null : null,
+          progress: typeof n.project.progress === "number" ? n.project.progress : null,
+          targetDate: n.project.targetDate ?? null,
+        }
+      : null,
+    milestone: n.projectMilestone?.id
+      ? {
+          id: n.projectMilestone.id,
+          name: n.projectMilestone.name ?? "Milestone",
+          targetDate: n.projectMilestone.targetDate ?? null,
+          // Linear gives a milestone's progress in percent (0–100), unlike a project's (0–1).
+          progress: typeof n.projectMilestone.progress === "number" ? n.projectMilestone.progress / 100 : null,
+          sortOrder: typeof n.projectMilestone.sortOrder === "number" ? n.projectMilestone.sortOrder : null,
         }
       : null,
     cycle: n.cycle ? { number: n.cycle.number, endsAt: n.cycle.endsAt } : null,
@@ -322,13 +359,18 @@ export interface BoardColumn {
   color: string;
   position?: number;
 }
-/** A swim lane: one project, or the issues with none. `cells[n]` lines up with `columns[n]`. */
+/** A swim lane inside a project: one milestone, or the project's issues with none. `cells[n]` lines up with the project's `columns[n]`. */
 export interface BoardLane {
-  project: { name: string; url: string; status: { name: string; type: string } | null } | null;
+  milestone: MilestoneInfo | null;
   count: number;
   cells: QueueItem[][];
 }
-export interface Board {
+/** One project's board (or the issues with no project): the shared state columns, its milestone swim lanes. */
+export interface ProjectBoard {
+  /** Stable key: the project URL, or "" for no project. */
+  key: string;
+  project: ProjectInfo | null;
+  count: number;
   columns: BoardColumn[];
   lanes: BoardLane[];
 }
@@ -352,33 +394,48 @@ export function compareIds(a: string, b: string): number {
   return ta.localeCompare(tb) || na - nb;
 }
 
-/** Status columns × project swim lanes. Only states and projects with an issue get a column or lane. */
-export function buildBoard(items: QueueItem[]): Board {
+const sortColumns = (cols: BoardColumn[]) =>
+  cols.sort((a, b) => columnRank(a) - columnRank(b) || (a.position ?? 0) - (b.position ?? 0) || a.name.localeCompare(b.name));
+
+function groupBy<K>(items: QueueItem[], key: (i: QueueItem) => K): Map<K, QueueItem[]> {
+  const out = new Map<K, QueueItem[]>();
+  for (const i of items) out.set(key(i), [...(out.get(key(i)) ?? []), i]);
+  return out;
+}
+
+/** Milestones in Linear's order (then by target date), the issues with no milestone last. */
+const milestoneRank = (m: MilestoneInfo | null): [number, number, string] =>
+  m ? [0, m.sortOrder ?? (m.targetDate ? Date.parse(m.targetDate) : Number.MAX_SAFE_INTEGER), m.name] : [1, 0, ""];
+
+/**
+ * One board per project (active ones first, paused ones last, no project at the end).
+ * All share a column per state any issue is in; each has a swim lane per milestone.
+ */
+export function buildBoard(items: QueueItem[]): ProjectBoard[] {
+  // Every project shares the same columns, so switching projects doesn't move them (and In Review never vanishes).
   const cols = new Map<string, BoardColumn>();
   for (const i of items) if (!cols.has(i.state.name)) cols.set(i.state.name, { ...i.state });
-  const columns = [...cols.values()].sort(
-    (a, b) => columnRank(a) - columnRank(b) || (a.position ?? 0) - (b.position ?? 0) || a.name.localeCompare(b.name),
-  );
+  const columns = sortColumns([...cols.values()]);
   const colIndex = new Map(columns.map((c, n) => [c.name, n]));
-
-  const byProject = new Map<string, QueueItem[]>();
-  for (const i of items) {
-    const key = i.project?.url ?? "";
-    byProject.set(key, [...(byProject.get(key) ?? []), i]);
-  }
-  const lanes: BoardLane[] = [...byProject.values()].map((list) => {
-    const p = list[0]!.project;
-    const cells: QueueItem[][] = columns.map(() => []);
-    for (const i of [...list].sort((a, b) => compareIds(a.id, b.id))) cells[colIndex.get(i.state.name)!]!.push(i);
-    return { project: p ? { name: p.name, url: p.url, status: p.status } : null, count: list.length, cells };
+  const boards: ProjectBoard[] = [...groupBy(items, (i) => i.project?.url ?? "")].map(([key, list]) => {
+    const lanes: BoardLane[] = [...groupBy(list, (i) => i.milestone?.id ?? "")].map(([, ms]) => {
+      const cells: QueueItem[][] = columns.map(() => []);
+      for (const i of [...ms].sort((a, b) => compareIds(a.id, b.id))) cells[colIndex.get(i.state.name)!]!.push(i);
+      return { milestone: ms[0]!.milestone, count: ms.length, cells };
+    });
+    lanes.sort((a, b) => {
+      const [ra, oa, na] = milestoneRank(a.milestone);
+      const [rb, ob, nb] = milestoneRank(b.milestone);
+      return ra - rb || oa - ob || na.localeCompare(nb);
+    });
+    return { key, project: list[0]!.project, count: list.length, columns, lanes };
   });
-  const laneRank = (l: BoardLane) => (l.project ? (PROJECT_ORDER[l.project.status?.type ?? ""] ?? 4) : 9);
-  lanes.sort((a, b) => laneRank(a) - laneRank(b) || (a.project?.name ?? "").localeCompare(b.project?.name ?? ""));
-  return { columns, lanes };
+  const rank = (b: ProjectBoard) => (b.project ? (PROJECT_ORDER[b.project.status?.type ?? ""] ?? 4) : 9);
+  return boards.sort((a, b) => rank(a) - rank(b) || (a.project?.name ?? "").localeCompare(b.project?.name ?? ""));
 }
 
 /** Count for the top-bar link: everything queued and assigned to me. */
-/** The Queue nav pill: blocked tickets waiting on me. */
+/** The Status nav pill: blocked tickets waiting on me. */
 export const blockedCount = (s: QueueState | null) => s?.blocked.length ?? 0;
 
 // ── Blocked alerts ──────────────────────────────────────────────────────────
@@ -401,6 +458,13 @@ export const isInProgressState = (state: { name: string; type: string }) => stat
  */
 export const withNightShift = (i: { labels: string[]; state: { name: string; type: string } }) =>
   i.labels.includes(NIGHT_SHIFT_LABEL) && isInProgressState(i.state);
+
+/** An unstarted state whose name says to do, e.g. "To Do (Sprint Backlog)". */
+export const isToDoState = (state: { name: string; type: string }) => state.type === "unstarted" && /\bto ?do\b/i.test(state.name);
+
+/** "Send to Night-Shift" is off for tickets In Progress or in To Do. */
+export const sendDisabledReason = (state: { name: string; type: string }): string | null =>
+  isInProgressState(state) ? `It's ${state.name}` : isToDoState(state) ? `It's already in ${state.name}` : null;
 
 const isMineBlocked = (i: LinearIssue) => !!i.assignee?.isMe && isBlockedState(i.state);
 
@@ -430,9 +494,3 @@ export function blockedAlerts(issues: LinearIssue[], notified: ReadonlySet<strin
     ids: blocked.map((i) => BLOCKED_SEEN_PREFIX + i.id),
   };
 }
-/** An unstarted state whose name says to do, e.g. "To Do (Sprint Backlog)". */
-export const isToDoState = (state: { name: string; type: string }) => state.type === "unstarted" && /\bto ?do\b/i.test(state.name);
-
-/** "Send to Night-Shift" is off for tickets In Progress or in To Do. */
-export const sendDisabledReason = (state: { name: string; type: string }): string | null =>
-  isInProgressState(state) ? `It's ${state.name}` : isToDoState(state) ? `It's already in ${state.name}` : null;
