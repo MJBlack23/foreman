@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, useEffect, useState } from "react";
 import { formatAgo } from "../../core/pr.ts";
-import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, withNightShift } from "../../core/queue.ts";
+import { buildBoard, isBlockedState, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, sendDisabledReason, withNightShift } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink } from "./router.tsx";
 import { Ext, shortDate } from "./ui.tsx";
@@ -261,6 +261,7 @@ function QueueCard({
   const working = withNightShift(i);
   // Labelled but not In Progress: night-shift hasn't picked it up, so it can be sent again.
   const waiting = !working && i.labels.includes(NIGHT_SHIFT_LABEL);
+  const sendOff = sendDisabledReason(i.state);
   const prio = PRIORITY[i.priority];
   const branch = i.branch?.name ?? i.branchName;
   const overdue = i.dueDate && Date.parse(i.dueDate) < now;
@@ -328,9 +329,11 @@ function QueueCard({
           <button
             className="button ns-send small-btn"
             onClick={onSend}
-            disabled={sending}
+            disabled={sending || !!sendOff}
             title={
-              waiting
+              sendOff
+                ? `${sendOff}: sending to night-shift is off for To Do and In Progress tickets`
+                : waiting
                 ? `Has the ${NIGHT_SHIFT_LABEL} label but isn't In Progress: assign it to you and move it to To Do again so night-shift picks it up`
                 : /block/i.test(i.state.name)
                 ? `Move it to To Do and add the ${NIGHT_SHIFT_LABEL} label in Linear so night-shift picks it up`

@@ -763,7 +763,7 @@ button.tag:hover { color: var(--text); }
 .icon-btn { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; }
 .icon-btn:hover { color: var(--text); background: var(--grey-bg); }
 .button.ns-send { display: inline-flex; align-items: center; gap: 6px; background: var(--claude); border-color: var(--claude); color: #fff; }
-.button.ns-send:hover { background: var(--claude); filter: brightness(1.08); }
+.button.ns-send:hover:not(:disabled) { background: var(--claude); filter: brightness(1.08); }
 .ns-ready { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 6px; background: var(--claude-bg); color: var(--claude); white-space: nowrap; }
 
 /* ── Workers page ────────────────────────────────────────────────────── */

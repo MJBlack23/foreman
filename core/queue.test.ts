@@ -9,6 +9,7 @@ import {
   parseIssue,
   parsePr,
   pickBranch,
+  sendDisabledReason,
   STALE_AFTER_MS,
 } from "./queue.ts";
 
@@ -127,6 +128,16 @@ describe("branch matching", () => {
     expect(pickBranch(i, [b, branch("matt/plat-5-thing", daysAgo(9))])?.name).toBe("matt/plat-5-thing");
     expect(pickBranch(i, [branch("plat-50")])).toBeNull();
   });
+describe("sendDisabledReason", () => {
+  it("is off for To Do and In Progress only", () => {
+    expect(sendDisabledReason({ name: "To Do (Sprint Backlog)", type: "unstarted" })).toBe("It's already in To Do (Sprint Backlog)");
+    expect(sendDisabledReason({ name: "Todo", type: "unstarted" })).toBe("It's already in Todo");
+    expect(sendDisabledReason({ name: "In Progress", type: "started" })).toBe("It's In Progress");
+    for (const [name, type] of [["Ready", "unstarted"], ["Blocked", "started"], ["Nightshift Waiting", "started"], ["In Review", "started"]])
+      expect(sendDisabledReason({ name: name!, type: type! })).toBeNull();
+  });
+});
+
 });
 
 describe("buildQueue", () => {

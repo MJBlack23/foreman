@@ -92,10 +92,10 @@ describe("sendToNightShift", () => {
     expect(item.assignee).toEqual({ name: "matt", isMe: true });
   });
 
-  it("moves a blocked or started ticket back to To Do", async () => {
+  it("moves a blocked or waiting ticket back to To Do", async () => {
     for (const state of [
       { name: "Blocked", type: "started", color: "#f00" },
-      { name: "In Progress", type: "started", color: "#0f0" },
+      { name: "Nightshift Waiting", type: "started", color: "#f80" },
     ]) {
       const { w, calls } = await watcher({ nodes: [issueNode("PLAT-7", "PLAT", [], state)] });
       expect(await w.sendToNightShift("PLAT-7")).toEqual({ result: "sent", movedTo: "To Do (Sprint Backlog)" });
@@ -104,10 +104,21 @@ describe("sendToNightShift", () => {
     }
   });
 
-  it("doesn't report a move when it's already in To Do", async () => {
-    const todo = { name: "To Do (Sprint Backlog)", type: "unstarted", color: "#bbb" };
-    const { w } = await watcher({ nodes: [issueNode("PLAT-8", "PLAT", [], todo)] });
-    expect(await w.sendToNightShift("PLAT-8")).toEqual({ result: "sent" });
+  it("refuses To Do and In Progress tickets, labelled or not, without writing", async () => {
+    for (const state of [
+      { name: "To Do (Sprint Backlog)", type: "unstarted", color: "#bbb" },
+      { name: "To Do", type: "unstarted", color: "#ccc" },
+      { name: "In Progress", type: "started", color: "#0f0" },
+    ]) {
+      for (const labels of [[], ["night-shift-ready"]]) {
+        const { w, calls } = await watcher({ nodes: [issueNode("PLAT-8", "PLAT", labels, state)] });
+        const sent = w.sendToNightShift("PLAT-8");
+        // Labelled and In Progress is night-shift's own work: "already", not an error.
+        if (labels.length && state.name === "In Progress") await expect(sent).resolves.toEqual({ result: "already" });
+        else await expect(sent).rejects.toThrow("off for To Do and In Progress");
+        expect(sendWrites(calls)).toHaveLength(0);
+      }
+    }
   });
 
   it("skips labelled issues night-shift is working on (In Progress)", async () => {
@@ -119,7 +130,7 @@ describe("sendToNightShift", () => {
 
   it("re-sends labelled issues that are waiting in any other state", async () => {
     for (const state of [
-      { name: "To Do", type: "unstarted", color: "#ccc" },
+      { name: "Nightshift Waiting", type: "started", color: "#f80" },
       { name: "Blocked", type: "started", color: "#f00" },
       { name: "In Review", type: "started", color: "#00f" },
     ]) {
@@ -136,7 +147,8 @@ describe("sendToNightShift", () => {
   });
 
   it("explains a read-only key and changes nothing locally", async () => {
-    const { w } = await watcher({ nodes: [issueNode("PLAT-1", "PLAT")], mutationError: "Forbidden: insufficient permission" });
+    const blocked = { name: "Blocked", type: "started", color: "#f00" };
+    const { w } = await watcher({ nodes: [issueNode("PLAT-1", "PLAT", [], blocked)], mutationError: "Forbidden: insufficient permission" });
     await expect(w.sendToNightShift("PLAT-1")).rejects.toThrow("needs Write access");
     expect(w.state().items[0]!.labels).not.toContain("night-shift-ready");
   });

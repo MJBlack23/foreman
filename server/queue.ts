@@ -10,6 +10,7 @@ import {
   pickBranch,
   QUEUE_EVERY_MS,
   NIGHT_SHIFT_LABEL,
+  sendDisabledReason,
   withNightShift,
   type QueueState,
   type TicketState,
@@ -209,6 +210,8 @@ export class QueueWatcher {
     if (!issue) throw new HttpError(404, `${issueId} isn't in the queue.`);
     if (withNightShift(issue)) return { result: "already" };
     if (this.sending.has(issueId)) return { result: "busy" };
+    const off = sendDisabledReason(issue.state);
+    if (off) throw new HttpError(409, `${off}: sending to night-shift is off for To Do and In Progress tickets.`);
     this.sending.add(issueId);
     try {
       const labelId = await this.nightShiftLabel(key, issue.team);

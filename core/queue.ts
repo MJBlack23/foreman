@@ -430,3 +430,9 @@ export function blockedAlerts(issues: LinearIssue[], notified: ReadonlySet<strin
     ids: blocked.map((i) => BLOCKED_SEEN_PREFIX + i.id),
   };
 }
+/** An unstarted state whose name says to do, e.g. "To Do (Sprint Backlog)". */
+export const isToDoState = (state: { name: string; type: string }) => state.type === "unstarted" && /\bto ?do\b/i.test(state.name);
+
+/** "Send to Night-Shift" is off for tickets In Progress or in To Do. */
+export const sendDisabledReason = (state: { name: string; type: string }): string | null =>
+  isInProgressState(state) ? `It's ${state.name}` : isToDoState(state) ? `It's already in ${state.name}` : null;
