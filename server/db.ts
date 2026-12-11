@@ -133,6 +133,32 @@ const MIGRATIONS: string[] = [
       hidden_at TEXT NOT NULL
     );
   `,
+  /* 6 */ `
+    -- Our own tags on Argo apps (go, legacy, …), shared by both environments.
+    CREATE TABLE app_tags (
+      app       TEXT NOT NULL,
+      tag       TEXT NOT NULL,
+      tagged_at TEXT NOT NULL,
+      PRIMARY KEY (app, tag)
+    ) WITHOUT ROWID;
+  `,
+  /* 7 */ `
+    -- The tags an app can carry, in display order. app_tags.tag names one of these.
+    CREATE TABLE tags (
+      name       TEXT PRIMARY KEY,
+      position   INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO tags (name, position, created_at) VALUES
+      ('go', 1, datetime('now')),
+      ('javascript', 2, datetime('now')),
+      ('typescript', 3, datetime('now')),
+      ('hono', 4, datetime('now')),
+      ('express', 5, datetime('now')),
+      ('modern', 6, datetime('now')),
+      ('legacy', 7, datetime('now')),
+      ('event system', 8, datetime('now'));
+  `,
 ];
 
 /** node:sqlite warns that it's experimental on first load; that's noise for a local tool. */

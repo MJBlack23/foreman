@@ -38,6 +38,7 @@ export function LogsPanel({
   allowAll,
   pod,
   onPod,
+  onHide,
 }: {
   env: ClusterEnv;
   app: string;
@@ -46,6 +47,8 @@ export function LogsPanel({
   /** "" = all pods of the Deployment; null = nothing picked yet. */
   pod: string | null;
   onPod: (pod: string | null) => void;
+  /** Collapse the panel, which stops the stream. */
+  onHide?: () => void;
 }) {
   const [container, setContainer] = useState("");
   const [containers, setContainers] = useState<string[]>([]);
@@ -122,6 +125,11 @@ export function LogsPanel({
           <label className={`check ${canPrevious ? "" : "disabled"}`} title={canPrevious ? "Logs of the container before its last restart" : "Only for a pod that has restarted"}>
             <input type="checkbox" checked={previous} disabled={!canPrevious} onChange={(e) => setPrevious(e.target.checked)} /> Previous container
           </label>
+          {onHide && (
+            <button type="button" className="button logs-hide" onClick={onHide} title="Collapse the logs and stop streaming">
+              Hide
+            </button>
+          )}
         </>
       }
     />

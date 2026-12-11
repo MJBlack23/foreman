@@ -1,9 +1,12 @@
 import type { Snapshot } from "../../core/types.ts";
 import { type Route, RouteLink } from "./router.tsx";
-import { OptionsMenu } from "./OptionsMenu.tsx";
-import { PollStatus } from "./PollStatus.tsx";
 import { BellIcon, FactoryIcon } from "./ui.tsx";
 
+/**
+ * Slim app-wide bar: the brand, a warning when the page has lost the Foreman
+ * server, and the notifications bell. GitHub controls live on the PRs page
+ * (GitHubBar), since nothing else uses them.
+ */
 export function TopBar({ snapshot, connected, route }: { snapshot: Snapshot | null; connected: boolean; route: Route }) {
   const unread = snapshot?.events.filter((e) => e.isNew).length ?? 0;
   return (
@@ -13,12 +16,14 @@ export function TopBar({ snapshot, connected, route }: { snapshot: Snapshot | nu
           <FactoryIcon />
           Foreman
         </RouteLink>
-        {snapshot && <span className="repo">{snapshot.repo}</span>}
 
         <div className="topbar-right">
-          <PollStatus snapshot={snapshot} connected={connected} />
-          {snapshot?.login && <span className="login">@{snapshot.login}</span>}
-          {snapshot && <OptionsMenu prefs={snapshot.prefs} login={snapshot.login} />}
+          {!connected && (
+            <span className="offline" role="status" title="This page lost its connection to the Foreman server. It reconnects on its own.">
+              <span className="dot bad" aria-hidden />
+              Offline
+            </span>
+          )}
           <RouteLink
             to="notifications"
             className={`bell ${route === "notifications" ? "active" : ""}`}

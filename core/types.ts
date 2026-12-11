@@ -298,6 +298,8 @@ export interface ClusterApp {
   /** Infrastructure commit Argo last synced. */
   revision: string | null;
   operation: { phase: string; startedAt: string | null; message: string | null } | null;
+  /** When Argo's last successful sync finished; null if none is recorded. */
+  syncedAt: string | null;
   /** The image the newest pod runs (or, with no pods, the one Argo reports). */
   image: (ImageRef & { pr: PrRef | null; mixed: boolean }) | null;
   /** null until the app's resource tree has been read. */
@@ -333,11 +335,18 @@ export interface ClusterTree {
 
 export type StreamState = "loading" | "live" | "reconnecting" | "error";
 
+/** A tag name from the server's `tags` table (go, legacy, …). */
+export type AppTag = string;
+
 export interface ClusterAppsPayload {
   env: ClusterEnv;
   apps: ClusterApp[];
   /** App names hidden from the list (saved on the server, shared by both envs). */
   hidden: string[];
+  /** Every tag an app can carry, in display order (the server's `tags` table). */
+  tagNames: AppTag[];
+  /** Our tags per app name (saved on the server, shared by both envs). Untagged apps are absent. */
+  tags: Record<string, AppTag[]>;
   state: StreamState;
   message: string | null;
   updatedAt: string;

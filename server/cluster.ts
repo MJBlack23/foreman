@@ -19,6 +19,7 @@ import {
   toTree,
 } from "../core/cluster.ts";
 import {
+  type AppTag,
   CLUSTER_ENV_LABEL,
   CLUSTER_ENVS,
   type ClusterApp,
@@ -37,6 +38,7 @@ import { ArgoClient, ArgoError } from "./argo.ts";
 import { type ArgoConfig, INFRA_REPO, REPO_NAME, REPO_OWNER } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { GitHub } from "./github.ts";
+import { AppTagsStore } from "./appTags.ts";
 import { HiddenAppsStore } from "./hiddenApps.ts";
 
 const CLOSE_AFTER_MS = 30_000;
@@ -173,6 +175,7 @@ class AppsWatcher {
     private argo: ArgoClient,
     private prs: PrResolver,
     private hidden: () => string[],
+    private tags: () => { names: AppTag[]; byApp: Record<string, AppTag[]> } = () => ({ names: [], byApp: {} }),
   ) {
     this.current = this.compute();
     this.unsubPr = prs.onResolved(() => this.scheduleEmit());
@@ -326,7 +329,8 @@ class AppsWatcher {
     const apps = [...this.apps.values()]
       .map((a) => toClusterApp(a, this.trees.get(a.metadata.name) ?? null, this.prs.get))
       .filter((a): a is ClusterApp => !!a);
-    return { env: this.env, apps, hidden: this.hidden(), state: this.state, message: this.message, updatedAt: new Date().toISOString() };
+    const tags = this.tags();
+    return { env: this.env, apps, hidden: this.hidden(), tagNames: tags.names, tags: tags.byApp, state: this.state, message: this.message, updatedAt: new Date().toISOString() };
   }
 
   dispose() {
@@ -369,16 +373,18 @@ export class ClusterService {
   private previews = new Map<string, StoredPreview>();
   private targetCache = new Map<string, { kind: "svc" | "job"; app: string }[]>();
   readonly hidden: HiddenAppsStore;
+  readonly tags: AppTagsStore;
 
   constructor(readonly deps: ClusterDeps) {
     this.prs = new PrResolver(deps.gh);
     this.hidden = new HiddenAppsStore(deps.db);
+    this.tags = new AppTagsStore(deps.db);
     for (const env of CLUSTER_ENVS) {
       const c = deps.config.envs[env].config;
       if (!c) continue;
       const client = new ArgoClient(env, c, deps.config.secrets);
       this.clients.set(env, client);
-      this.watchers.set(env, new AppsWatcher(env, client, this.prs, () => this.hidden.list()));
+      this.watchers.set(env, new AppsWatcher(env, client, this.prs, () => this.hidden.list(), () => ({ names: this.tags.names(), byApp: this.tags.all() })));
     }
   }
 
@@ -393,6 +399,18 @@ export class ClusterService {
     if (!this.hidden.set(app, hidden)) return null;
     for (const w of this.watchers.values()) w.republish();
     return this.hidden.list();
+  }
+
+  setTags(app: string, tags: unknown[]): Record<string, AppTag[]> | null {
+    if (!this.tags.set(app, tags)) return null;
+    for (const w of this.watchers.values()) w.republish();
+    return this.tags.all();
+  }
+
+  addTagName(name: string): AppTag[] | null {
+    if (!this.tags.addName(name)) return null;
+    for (const w of this.watchers.values()) w.republish();
+    return this.tags.names();
   }
 
   watcher(env: ClusterEnv) {
@@ -649,6 +667,24 @@ export function clusterRoutes(app: Hono, svc: ClusterService) {
     if (typeof body.app !== "string" || typeof body.hidden !== "boolean") return c.json({ error: "Send { app, hidden }." }, 400);
     const list = svc.setHidden(body.app, body.hidden);
     return list ? c.json({ hidden: list }) : c.json({ error: "bad app name" }, 400);
+  });
+
+  app.get("/api/cluster/tags", (c) => c.json({ names: svc.tags.names(), tags: svc.tags.all() }));
+
+  /** Add a tag to the list: { name: "rust" }. */
+  app.post("/api/cluster/tag-names", async (c) => {
+    const body = await c.req.json<{ name?: unknown }>().catch(() => ({}) as { name?: unknown });
+    if (typeof body.name !== "string") return c.json({ error: "Send { name }." }, 400);
+    const names = svc.addTagName(body.name);
+    return names ? c.json({ names }) : c.json({ error: "Tag names are 1 to 32 lower-case letters, digits, spaces or dashes." }, 400);
+  });
+
+  /** Replace one app's tags: { app, tags: ["go", "legacy"] }. */
+  app.post("/api/cluster/tags", async (c) => {
+    const body = await c.req.json<{ app?: unknown; tags?: unknown }>().catch(() => ({}) as { app?: unknown; tags?: unknown });
+    if (typeof body.app !== "string" || !Array.isArray(body.tags)) return c.json({ error: "Send { app, tags }." }, 400);
+    const all = svc.setTags(body.app, body.tags);
+    return all ? c.json({ tags: all }) : c.json({ error: `Bad app name, or a tag that isn't one of: ${svc.tags.names().join(", ")}.` }, 400);
   });
 
   const env = (c: Context): ClusterEnv | null => {

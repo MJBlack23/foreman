@@ -187,6 +187,20 @@ describe("against a fake Argo", () => {
     expect((await post("/api/cluster/hidden", { app: "mailer" })).status).toBe(400);
   });
 
+  it("tags apps through the API, from the dashboard's origin only", async () => {
+    expect((await post("/api/cluster/tags", { app: "mailer", tags: ["go"] }, "https://evil.test")).status).toBe(403);
+    const res = await post("/api/cluster/tags", { app: "mailer", tags: ["legacy", "go"] });
+    expect(await res.json()).toEqual({ tags: { mailer: ["go", "legacy"] } });
+    const got = (await (await app.request("/api/cluster/tags")).json()) as { names: string[]; tags: unknown };
+    expect(got.tags).toEqual({ mailer: ["go", "legacy"] });
+    expect(got.names).toContain("event system");
+    expect((await post("/api/cluster/tags", { app: "mailer", tags: ["cobol"] })).status).toBe(400);
+    expect((await post("/api/cluster/tags", { app: "mailer" })).status).toBe(400);
+    expect(await (await post("/api/cluster/tag-names", { name: "rust" })).json()).toMatchObject({ names: expect.arrayContaining(["rust"]) });
+    expect((await post("/api/cluster/tag-names", { name: "rust" }, "https://evil.test")).status).toBe(403);
+    expect((await post("/api/cluster/tag-names", { name: "<b>" })).status).toBe(400);
+  });
+
   it("won't act on apps outside the svc and job sets", async () => {
     const res = await post("/api/cluster/prd/apps/argocd/restart", { confirm: "argocd" });
     expect(res.status).toBe(404);

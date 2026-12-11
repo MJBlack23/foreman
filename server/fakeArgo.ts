@@ -27,7 +27,7 @@ function app(name: string, set: string | null, health = "Healthy", sync = "Synce
     status: {
       sync: { status: sync, revisions: ["69.2.0", INFRA_1] },
       health: { status: health },
-      operationState: { phase: "Succeeded", startedAt: new Date(Date.now() - 3_600_000).toISOString() },
+      operationState: { phase: "Succeeded", startedAt: new Date(Date.now() - 3_600_000).toISOString(), finishedAt: new Date(Date.now() - 3_590_000).toISOString() },
       summary: { images },
       resources: [{ kind: "Deployment", group: "apps", name: `cloudspot-${name}`, namespace: "default", status: sync }],
     },

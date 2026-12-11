@@ -28,7 +28,7 @@ export interface ArgoApp {
   status?: {
     sync?: { status?: string; revision?: string; revisions?: string[] };
     health?: { status?: string; message?: string };
-    operationState?: { phase?: string; startedAt?: string; message?: string };
+    operationState?: { phase?: string; startedAt?: string; finishedAt?: string; message?: string };
     summary?: { images?: string[] };
     resources?: { kind: string; name: string; group?: string; namespace?: string; status?: string; health?: { status?: string } }[];
     reconciledAt?: string;
@@ -180,6 +180,7 @@ export function toClusterApp(app: ArgoApp, tree: ArgoTree | null, prOf: (sha: st
     operation: op?.phase
       ? { phase: op.phase, startedAt: op.startedAt ?? null, message: running || op.phase !== "Succeeded" ? (op.message ?? null) : null }
       : null,
+    syncedAt: op?.phase === "Succeeded" ? (op.finishedAt ?? op.startedAt ?? null) : null,
     image: img ? { ...img, pr: img.sha ? prOf(img.sha) : null, mixed: imageMixed } : null,
     pods: pods
       ? { ready: live.filter((p) => p.isReady).length, total: live.length, restarts: live.reduce((n, p) => n + p.restarts, 0) }
@@ -221,6 +222,50 @@ export function sortAppsBy(apps: ClusterApp[], key: SortKey, desc = false): Clus
   return desc ? out.reverse() : out;
 }
 
+/** What an app's card shows: failing, rolling out, worth a look (restarts, mixed commits, out of sync), or fine. */
+export type AppTone = "bad" | "info" | "warn" | "ok";
+
+export function appTone(a: ClusterApp): AppTone {
+  const r = appRank(a);
+  if (r === 0) return "bad";
+  if (r === 1) return a.health === "Progressing" || a.operation?.phase === "Running" ? "info" : "warn";
+  if (r === 2 || a.pods?.restarts) return "warn";
+  return "ok";
+}
+
+/** True when the card isn't green. */
+export const showsProblem = (a: ClusterApp) => appTone(a) !== "ok";
+
+/** The list's sort fields. */
+export type ListSort = "name" | "status" | "synced";
+
+const TONE_ORDER: Record<AppTone, number> = { bad: 0, info: 1, warn: 2, ok: 3 };
+
+/**
+ * Sorts for the Cluster list. Each field's natural order is A–Z, worst status
+ * first, or newest sync first; `desc` flips it (ties stay A–Z). With
+ * `attentionFirst`, apps whose card isn't green come first, worst first,
+ * whatever the field and direction.
+ */
+export function sortClusterApps(apps: ClusterApp[], sort: ListSort, desc = false, attentionFirst = false): ClusterApp[] {
+  const byName = (a: ClusterApp, b: ClusterApp) => a.name.localeCompare(b.name);
+  const syncing = (a: ClusterApp) => a.operation?.phase === "Running" || a.operation?.phase === "Terminating";
+  const syncedMs = (a: ClusterApp) => (syncing(a) ? Infinity : a.syncedAt ? Date.parse(a.syncedAt) : -Infinity);
+  const key = (a: ClusterApp, b: ClusterApp): number => {
+    if (sort === "status") return TONE_ORDER[appTone(a)] - TONE_ORDER[appTone(b)] || appRank(a) - appRank(b) || (b.pods?.restarts ?? 0) - (a.pods?.restarts ?? 0);
+    if (sort === "synced") {
+      const x = syncedMs(a);
+      const y = syncedMs(b);
+      return x === y ? 0 : y > x ? 1 : -1;
+    }
+    return byName(a, b);
+  };
+  // With attentionFirst: failing, then rolling out, then worth a look, then everything green.
+  const band = (a: ClusterApp) => (attentionFirst ? TONE_ORDER[appTone(a)] : 0);
+  const first = (a: ClusterApp, b: ClusterApp) => band(a) - band(b);
+  return [...apps].sort((a, b) => first(a, b) || (desc ? -key(a, b) : key(a, b)) || byName(a, b));
+}
+
 /** k9s-style age: "45s", "12m", "3h", "5d". */
 export function formatAge(iso: string | null, nowMs: number): string {
   if (!iso) return "—";
@@ -244,6 +289,23 @@ export function appRank(a: ClusterApp): number {
 }
 
 export const needsAttention = (a: ClusterApp) => appRank(a) < 3;
+
+/** What an app's image was built from: its PR, else its commit. */
+export const releaseKey = (a: ClusterApp): string | null => (a.image?.pr ? `pr:${a.image.pr.number}` : a.image?.sha ? `sha:${a.image.sha}` : null);
+
+/**
+ * A colour slot (0 to slots-1) for each release, so every app on the same PR
+ * shares a colour. The biggest releases get slots first; the rest get none.
+ */
+export function releaseSlots(apps: ClusterApp[], slots = 8): Map<string, number> {
+  const count = new Map<string, number>();
+  for (const a of apps) {
+    const k = releaseKey(a);
+    if (k) count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  const keys = [...count.keys()].sort((x, y) => count.get(y)! - count.get(x)! || x.localeCompare(y));
+  return new Map(keys.slice(0, slots).map((k, i) => [k, i]));
+}
 
 export function sortApps(apps: ClusterApp[]): ClusterApp[] {
   return [...apps].sort((a, b) => appRank(a) - appRank(b) || a.name.localeCompare(b.name));

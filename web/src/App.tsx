@@ -15,6 +15,7 @@ import { useRoute } from "./router.tsx";
 import { WorkersPage } from "./WorkersPage.tsx";
 import { SideNav } from "./SideNav.tsx";
 import { TopBar } from "./TopBar.tsx";
+import { GitHubBar } from "./GitHubBar.tsx";
 
 export function App() {
   const { snapshot, nightShift, ideas, queue, connected } = useSnapshot();
@@ -63,16 +64,20 @@ export function App() {
     document.title = activeRuns ? `(${activeRuns} building) Foreman` : "Foreman";
   }, [activeRuns, route]);
 
+  const current = snapshot?.schema === SNAPSHOT_SCHEMA ? snapshot : null;
+  const githubPage = route === "dashboard" || route === "notifications";
+
   return (
     <>
       <TopBar
-        snapshot={snapshot?.schema === SNAPSHOT_SCHEMA ? snapshot : null}
+        snapshot={current}
         connected={connected}
         route={route}
       />
       <div className="shell">
         <SideNav route={route} nightShift={nightShift?.overall ?? null} blocked={queue?.configured ? blockedCount(queue) : null} />
         <main>
+        {githubPage && current && <GitHubBar snapshot={current} connected={connected} />}
         {snapshot?.lastError && route !== "cluster" && route !== "workers" && route !== "night-shift" && route !== "ideas" && route !== "status" && <div className="banner">GitHub poll failed: {snapshot.lastError}</div>}
         {body}
         </main>

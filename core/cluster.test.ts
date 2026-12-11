@@ -15,12 +15,17 @@ import {
   parseK8sTargets,
   PREVIEW_TTL_MS,
   redact,
+  releaseKey,
+  releaseSlots,
   sortApps,
   sortAppsBy,
+  sortClusterApps,
+  appTone,
   syncRevisions,
   toClusterApp,
   toTree,
 } from "./cluster.ts";
+import type { ClusterApp } from "./types.ts";
 
 const SHA_A = "f8f6d60aa1b2c3d4e5f60718293a4b5c6d7e8f90";
 const SHA_B = "0d2c77e5b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6";
@@ -305,5 +310,75 @@ describe("redact", () => {
     expect(redact("token abcd1234 and abcd1234 cf xyz9", ["abcd1234", "xyz9", undefined, ""])).toBe(
       "token [redacted] and [redacted] cf [redacted]",
     );
+  });
+});
+
+describe("releaseSlots", () => {
+  const mk = (name: string, pr: number | null, sha = "a".repeat(40)) =>
+    ({ name, image: { service: name, sha, tag: sha, mixed: false, pr: pr ? { number: pr, title: "t", htmlUrl: "u" } : null } }) as unknown as ClusterApp;
+
+  it("gives the biggest releases the first slots, and the same slot to apps on one PR", () => {
+    const apps = [mk("a", 2), mk("b", 1), mk("c", 1), mk("d", 3), mk("e", null, "b".repeat(40))];
+    const slots = releaseSlots(apps);
+    expect(slots.get("pr:1")).toBe(0);
+    expect(slots.get(releaseKey(apps[3]!)!)).not.toBe(slots.get("pr:1"));
+    expect(slots.has(`sha:${"b".repeat(40)}`)).toBe(true);
+  });
+
+  it("leaves releases past the last slot without one", () => {
+    const apps = [mk("a", 1), mk("b", 1), mk("c", 2), mk("d", 3)];
+    const slots = releaseSlots(apps, 2);
+    expect(slots.get("pr:1")).toBe(0);
+    expect(slots.size).toBe(2);
+  });
+});
+
+describe("sortClusterApps", () => {
+  const mk = (name: string, o: { health?: string; sync?: string; syncedAt?: string | null; running?: boolean; restarts?: number } = {}) =>
+    ({
+      name,
+      group: "svc",
+      health: o.health ?? "Healthy",
+      sync: o.sync ?? "Synced",
+      revision: null,
+      operation: o.running ? { phase: "Running", startedAt: null, message: null } : null,
+      syncedAt: o.syncedAt ?? null,
+      image: null,
+      pods: { ready: 1, total: 1, restarts: o.restarts ?? 0 },
+      newestPodAt: null,
+      problem: null,
+    }) as ClusterApp;
+  const apps = [
+    mk("delta", { syncedAt: "2026-12-10T00:00:00Z" }),
+    mk("alpha", { health: "Progressing", syncedAt: "2026-12-11T00:00:00Z" }),
+    mk("charlie", { health: "Degraded", syncedAt: null }),
+    mk("bravo", { sync: "OutOfSync", syncedAt: "2026-12-09T00:00:00Z" }),
+    mk("echo", { running: true, syncedAt: "2026-12-01T00:00:00Z" }),
+    mk("foxtrot", { restarts: 2, syncedAt: "2026-12-08T00:00:00Z" }),
+  ];
+  const names = (xs: ClusterApp[]) => xs.map((x) => x.name);
+
+  it("tones apps like their cards: restarts alone make an app worth a look", () => {
+    expect(apps.map((a) => `${a.name}:${appTone(a)}`)).toEqual(["delta:ok", "alpha:info", "charlie:bad", "bravo:warn", "echo:info", "foxtrot:warn"]);
+  });
+
+  it("sorts by name either way", () => {
+    expect(names(sortClusterApps(apps, "name"))).toEqual(["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]);
+    expect(names(sortClusterApps(apps, "name", true))).toEqual(["foxtrot", "echo", "delta", "charlie", "bravo", "alpha"]);
+  });
+
+  it("sorts by what the card shows, worst first, or best first when flipped", () => {
+    expect(names(sortClusterApps(apps, "status"))).toEqual(["charlie", "alpha", "echo", "bravo", "foxtrot", "delta"]);
+    expect(names(sortClusterApps(apps, "status", true))[0]).toBe("delta");
+  });
+
+  it("sorts syncing first, then newest sync, never-synced last; flipped puts oldest first", () => {
+    expect(names(sortClusterApps(apps, "synced"))).toEqual(["echo", "alpha", "delta", "bravo", "foxtrot", "charlie"]);
+    expect(names(sortClusterApps(apps, "synced", true))).toEqual(["charlie", "foxtrot", "bravo", "delta", "alpha", "echo"]);
+  });
+
+  it("puts every non-green app first, worst first, whatever the sort and direction", () => {
+    expect(names(sortClusterApps(apps, "name", false, true))).toEqual(["charlie", "alpha", "echo", "bravo", "foxtrot", "delta"]);
+    expect(names(sortClusterApps(apps, "name", true, true))).toEqual(["charlie", "echo", "alpha", "foxtrot", "bravo", "delta"]);
   });
 });
