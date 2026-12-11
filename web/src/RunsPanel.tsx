@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { computeEta, formatDuration, formatTimeLeft } from "../../core/eta.ts";
 import { isRunActive } from "../../core/match.ts";
 import { formatAgo } from "../../core/pr.ts";
 import type { GhJob, GhStep, JobsPayload, RunSummary } from "../../core/types.ts";
 import { DeployTargets } from "./DeployTargets.tsx";
+import { useShared } from "./store.ts";
 import { Ext, hhmm } from "./ui.tsx";
 
 const LIVE_POLL_MS = 10_000;
@@ -278,43 +279,45 @@ function StateIcon({ state }: { state: string }) {
  * visible; finished runs load once (and again if the run changes).
  */
 function useLiveJobs(run: RunSummary, open: boolean) {
-  const [data, setData] = useState<JobsPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const active = isRunActive(run);
-
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const load = async () => {
-      if (document.visibilityState === "visible") {
-        try {
-          const res = await fetch(`/api/runs/${run.id}/jobs`);
-          const body = await res.json();
-          if (cancelled) return;
-          if (!res.ok) throw new Error(body.error ?? res.statusText);
-          setData(body as JobsPayload);
-          setError(null);
-        } catch (e) {
-          if (!cancelled) setError((e as Error).message);
+  // Kept per run, so a card opened again shows its jobs at once; the poll restarts when the run changes.
+  const state = useShared<{ data: JobsPayload | null; error: string | null }>(
+    open ? `jobs:${run.id}` : null,
+    (set) => {
+      let cancelled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const load = async () => {
+        if (document.visibilityState === "visible") {
+          try {
+            const res = await fetch(`/api/runs/${run.id}/jobs`);
+            const body = await res.json();
+            if (cancelled) return;
+            if (!res.ok) throw new Error(body.error ?? res.statusText);
+            set({ data: body as JobsPayload, error: null });
+          } catch (e) {
+            if (!cancelled) set((prev) => ({ data: prev?.data ?? null, error: (e as Error).message }));
+          }
         }
-      }
-      if (!cancelled && active) timer = setTimeout(load, LIVE_POLL_MS);
-    };
-    void load();
-    const onVisible = () => {
-      if (document.visibilityState === "visible" && active) {
+        if (!cancelled && active) timer = setTimeout(load, LIVE_POLL_MS);
+      };
+      void load();
+      const onVisible = () => {
+        if (document.visibilityState === "visible" && active) {
+          if (timer) clearTimeout(timer);
+          void load();
+        }
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      return () => {
+        cancelled = true;
         if (timer) clearTimeout(timer);
-        void load();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [open, run.id, active, run.updatedAt]);
+        document.removeEventListener("visibilitychange", onVisible);
+      };
+    },
+    { source: `jobs:${run.id}:${active}:${run.updatedAt}`, keepMs: 0 },
+  );
+  const data = state?.data ?? null;
+  const error = state?.error ?? null;
 
   return { data, error };
 }

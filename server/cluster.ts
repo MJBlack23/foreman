@@ -45,6 +45,9 @@ const CLOSE_AFTER_MS = 30_000;
 const TREES_EVERY_MS = 30_000;
 const TREE_CONCURRENCY = 4;
 const PR_CONCURRENCY = 4;
+/** Deploy targets are reused this long while any app is still rolling, and longer once all have settled. */
+const TARGETS_ROLLING_MS = 10_000;
+const TARGETS_SETTLED_MS = 60_000;
 
 const isEnv = (s: string): s is ClusterEnv => (CLUSTER_ENVS as string[]).includes(s);
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -130,6 +133,7 @@ class PrResolver {
     const key = `${base}...${sha}`;
     if (this.laterCache.has(key)) return this.laterCache.get(key);
     let out: boolean | undefined;
+    let failed = false;
     try {
       const r = await this.gh.get<{ status: string }>("GET /repos/{owner}/{repo}/compare/{basehead}", {
         owner: REPO_OWNER,
@@ -139,9 +143,10 @@ class PrResolver {
       });
       out = r.status === "ahead" ? true : r.status === "behind" || r.status === "identical" ? false : undefined;
     } catch {
-      out = undefined;
+      failed = true;
     }
-    this.laterCache.set(key, out);
+    // A failed call is asked again next time; GitHub's answer for two commits never changes.
+    if (!failed) this.laterCache.set(key, out);
     return out;
   }
 }
@@ -195,6 +200,13 @@ class AppsWatcher {
 
   tree(name: string) {
     return this.trees.get(name);
+  }
+
+  /** A fresher tree from an app's own watch, so the list doesn't refetch what the detail page just saw. */
+  noteTree(name: string, tree: ArgoTree) {
+    if (!this.abort || !this.apps.has(name)) return;
+    this.trees.set(name, tree);
+    this.scheduleEmit();
   }
 
   subscribe(fn: AppsListener): () => void {
@@ -345,6 +357,108 @@ function fingerprint(a: ArgoApp) {
   return JSON.stringify([s?.sync?.status, s?.sync?.revisions ?? s?.sync?.revision, s?.health?.status, s?.operationState?.phase, s?.summary?.images]);
 }
 
+// ── One app's tree ────────────────────────────────────────────────────────
+
+type TreeListener = (p: ClusterTreePayload) => void;
+
+/**
+ * One Argo tree watch per app, shared by every page showing that app. Starts
+ * from the app list's copy of the tree, and closes 30s after the last page leaves.
+ */
+class TreeWatcher {
+  private listeners = new Set<TreeListener>();
+  private abort: AbortController | null = null;
+  private closeTimer: NodeJS.Timeout | null = null;
+  private last: ArgoTree | null = null;
+  private current: ClusterTreePayload = { tree: null, state: "loading", message: null };
+  private unsubPr: (() => void) | null = null;
+
+  constructor(
+    private name: string,
+    private argo: ArgoClient,
+    private prs: PrResolver,
+    private apps: AppsWatcher | undefined,
+    private check: () => Promise<unknown>,
+    private redact: (s: string) => string,
+    /** Keeps the service's map pointing at open watchers only. */
+    private track: (open: boolean) => void,
+  ) {}
+
+  subscribe(fn: TreeListener): () => void {
+    this.listeners.add(fn);
+    if (this.closeTimer) clearTimeout(this.closeTimer);
+    this.closeTimer = null;
+    if (!this.abort) this.open();
+    fn(this.current);
+    return () => {
+      this.listeners.delete(fn);
+      if (!this.listeners.size) this.closeTimer = setTimeout(() => this.close(), CLOSE_AFTER_MS);
+    };
+  }
+
+  private open() {
+    const abort = new AbortController();
+    this.abort = abort;
+    this.track(true);
+    this.unsubPr = this.prs.onResolved(() => this.last && this.emit("live", null));
+    const seed = this.apps?.isOpen ? this.apps.tree(this.name) : undefined;
+    if (seed) {
+      this.last = seed;
+      this.emit("loading", null);
+    }
+    void this.run(abort.signal);
+  }
+
+  private close() {
+    this.abort?.abort();
+    this.abort = null;
+    this.unsubPr?.();
+    this.unsubPr = null;
+    this.track(false);
+  }
+
+  dispose() {
+    if (this.closeTimer) clearTimeout(this.closeTimer);
+    this.listeners.clear();
+    this.close();
+  }
+
+  private emit(state: StreamState, message: string | null) {
+    this.current = { tree: this.last ? toTree(this.name, this.last, this.prs.get) : null, state, message };
+    for (const fn of this.listeners) fn(this.current);
+  }
+
+  private got(t: ArgoTree) {
+    this.last = t;
+    this.apps?.noteTree(this.name, t);
+    this.emit("live", null);
+  }
+
+  private async run(signal: AbortSignal) {
+    try {
+      await this.check();
+    } catch (err) {
+      if (!signal.aborted) this.emit("error", this.redact((err as Error).message));
+      return;
+    }
+    let backoff = 1000;
+    while (!signal.aborted) {
+      try {
+        this.got(await this.argo.tree(this.name));
+        backoff = 1000;
+        await this.argo.watchTree(this.name, (t) => this.got(t), signal);
+      } catch (err) {
+        if (signal.aborted) return;
+        const ae = err as ArgoError;
+        const fatal = ae.status === 401 || ae.status === 403 || ae.status === 404;
+        this.emit(fatal ? "error" : "reconnecting", this.redact(ae.message));
+        await sleep(fatal ? 30_000 : backoff, signal);
+        backoff = Math.min(backoff * 2, 30_000);
+      }
+    }
+  }
+}
+
 // ── Service ───────────────────────────────────────────────────────────────
 
 export interface RunInfo {
@@ -369,9 +483,12 @@ export interface ClusterDeps {
 export class ClusterService {
   readonly clients = new Map<ClusterEnv, ArgoClient>();
   private watchers = new Map<ClusterEnv, AppsWatcher>();
+  private treeWatchers = new Map<string, TreeWatcher>();
   readonly prs: PrResolver;
   private previews = new Map<string, StoredPreview>();
   private targetCache = new Map<string, { kind: "svc" | "job"; app: string }[]>();
+  private deployCache = new Map<number, { at: number; payload: DeployTargetsPayload }>();
+  private deployInflight = new Map<number, Promise<DeployTargetsPayload | null>>();
   readonly hidden: HiddenAppsStore;
   readonly tags: AppTagsStore;
 
@@ -415,6 +532,26 @@ export class ClusterService {
 
   watcher(env: ClusterEnv) {
     return this.watchers.get(env);
+  }
+
+  /** Close every Argo watch (tests, shutdown). */
+  dispose() {
+    for (const w of [...this.treeWatchers.values()]) w.dispose();
+    for (const w of this.watchers.values()) w.dispose();
+  }
+
+  /** The shared tree watch for one app; made on first use, dropped when it closes. */
+  treeWatcher(env: ClusterEnv, name: string): TreeWatcher {
+    const key = `${env}/${name}`;
+    let w = this.treeWatchers.get(key);
+    if (!w) {
+      w = new TreeWatcher(name, this.client(env), this.prs, this.watchers.get(env), () => this.shownApp(env, name), (m) => this.redact(m), (open) => {
+        if (open) this.treeWatchers.set(key, w!);
+        else if (this.treeWatchers.get(key) === w) this.treeWatchers.delete(key);
+      });
+      this.treeWatchers.set(key, w);
+    }
+    return w;
   }
 
   redact(s: string) {
@@ -547,8 +684,29 @@ export class ClusterService {
     return this.deps.nativeConfirm(title, message, button);
   }
 
-  /** Which apps a run shipped, and whether each runs its commit yet. */
+  /** Which apps a run shipped, and whether each runs its commit yet. Shared by every card and tab asking. */
   async deployTargets(runId: number): Promise<DeployTargetsPayload | null> {
+    const now = Date.now();
+    for (const [id, e] of this.deployCache) if (now - e.at > TARGETS_SETTLED_MS) this.deployCache.delete(id);
+    const hit = this.deployCache.get(runId);
+    if (hit) {
+      const rolling = hit.payload.targets.some((t) => t.state === "rolling" || t.state === "waiting");
+      if (now - hit.at < (rolling ? TARGETS_ROLLING_MS : TARGETS_SETTLED_MS)) return hit.payload;
+    }
+    let pending = this.deployInflight.get(runId);
+    if (!pending) {
+      pending = this.computeDeployTargets(runId)
+        .then((payload) => {
+          if (payload) this.deployCache.set(runId, { at: Date.now(), payload });
+          return payload;
+        })
+        .finally(() => this.deployInflight.delete(runId));
+      this.deployInflight.set(runId, pending);
+    }
+    return pending;
+  }
+
+  private async computeDeployTargets(runId: number): Promise<DeployTargetsPayload | null> {
     const run = this.deps.runInfo(runId);
     if (!run) return null;
     const notes: string[] = [];
@@ -714,45 +872,19 @@ export function clusterRoutes(app: Hono, svc: ClusterService) {
   app.get("/api/cluster/:env/apps/:app/tree", (c) => {
     const e = env(c);
     if (!e || !svc.clients.has(e)) return c.json({ error: "not configured" }, 404);
-    const name = c.req.param("app");
-    const argo = svc.client(e);
+    const w = svc.treeWatcher(e, c.req.param("app"));
     return streamSSE(c, async (stream) => {
-      const abort = new AbortController();
-      stream.onAbort(() => abort.abort());
-      let last: ArgoTree | null = null;
-      const send = (p: ClusterTreePayload) => stream.writeSSE({ event: "tree", data: JSON.stringify(p) }).catch(() => {});
-      const push = (state: StreamState, message: string | null) =>
-        send({ tree: last ? toTree(name, last, svc.prs.get) : null, state, message });
-      const unsub = svc.prs.onResolved(() => last && push("live", null));
+      const unsubscribe = w.subscribe((p) => {
+        stream.writeSSE({ event: "tree", data: JSON.stringify(p) }).catch(() => {});
+      });
       const heartbeat = setInterval(() => stream.writeSSE({ event: "ping", data: "" }).catch(() => {}), 25_000);
-      let backoff = 1000;
-      try {
-        await svc.shownApp(e, name);
-        while (!abort.signal.aborted) {
-          try {
-            last = await argo.tree(name);
-            await push("live", null);
-            backoff = 1000;
-            await argo.watchTree(name, (t) => {
-              last = t;
-              void push("live", null);
-            }, abort.signal);
-            if (abort.signal.aborted) break;
-          } catch (err) {
-            if (abort.signal.aborted) break;
-            const ae = err as ArgoError;
-            const fatal = ae.status === 401 || ae.status === 403 || ae.status === 404;
-            await push(fatal ? "error" : "reconnecting", svc.redact(ae.message));
-            await sleep(fatal ? 30_000 : backoff, abort.signal);
-            backoff = Math.min(backoff * 2, 30_000);
-          }
-        }
-      } catch (err) {
-        await push("error", svc.redact((err as Error).message));
-      } finally {
-        unsub();
-        clearInterval(heartbeat);
-      }
+      await new Promise<void>((resolve) =>
+        stream.onAbort(() => {
+          unsubscribe();
+          clearInterval(heartbeat);
+          resolve();
+        }),
+      );
     });
   });
 

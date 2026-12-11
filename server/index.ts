@@ -231,6 +231,7 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     poller.stop();
     nightShift.stop();
     queue.stop();
+    cluster.dispose();
     db.close();
     process.exit(0);
   });

@@ -16,7 +16,28 @@ import { LogsPanel } from "./LogsPanel.tsx";
 import { saveTags, TagChips, TagEditor, TagToggles } from "./AppTags.tsx";
 import { RestartButton, SyncButton, Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink, useSearch } from "./router.tsx";
+import { getShared, useShared } from "./store.ts";
 import { Ext } from "./ui.tsx";
+
+/** How long a cluster stream stays open after the page leaves it: enough to reuse it across list ⇄ app, without holding one of the browser's six connections. */
+const STREAM_KEEP_MS = 5_000;
+
+type ConfigState = { envs: ClusterEnvInfo[] | null; error: string | null };
+
+/** The env list never changes while the server runs, so it's asked for once per page load. */
+function useClusterConfig(): ConfigState {
+  const state = useShared<ConfigState>("cluster-config", (set) => {
+    if (getShared<ConfigState>("cluster-config")?.envs) return () => {};
+    fetch("/api/cluster/config")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
+      .then((b: { envs: ClusterEnvInfo[] }) => set({ envs: b.envs, error: null }))
+      .catch((e) =>
+        set({ envs: null, error: `Couldn’t load the cluster settings: ${(e as Error).message}. Restart the server to pick up the Cluster page.` }),
+      );
+    return () => {};
+  }, { keepMs: 0 });
+  return state ?? { envs: null, error: null };
+}
 
 const REPO_URL = "https://github.com/CloudSpot/cloudspot";
 const INFRA_URL = "https://github.com/CloudSpot/infrastructure";
@@ -27,16 +48,8 @@ export function ClusterPage({ now }: { now: number }) {
   const env: ClusterEnv = search.get("env") === "stg" ? "stg" : "prd";
   const app = search.get("app");
   const tab = search.get("tab") === "jobs" ? "job" : "svc";
-  const [envs, setEnvs] = useState<ClusterEnvInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { envs, error } = useClusterConfig();
   const toasts = useToasts();
-
-  useEffect(() => {
-    fetch("/api/cluster/config")
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${r.status} ${r.statusText}`))))
-      .then((b: { envs: ClusterEnvInfo[] }) => setEnvs(b.envs))
-      .catch((e) => setError(`Couldn’t load the cluster settings: ${(e as Error).message}. Restart the server to pick up the Cluster page.`));
-  }, []);
 
   useEffect(() => {
     document.title = `${app ? `${app} · ` : ""}${env === "prd" ? "Prod" : "Staging"} · Foreman`;
@@ -93,19 +106,21 @@ function NotConfigured({ info }: { info: ClusterEnvInfo }) {
 
 // ── App list ──────────────────────────────────────────────────────────────
 
-export function useClusterApps(env: ClusterEnv) {
-  const [payload, setPayload] = useState<ClusterAppsPayload | null>(null);
-  const [connected, setConnected] = useState(true);
-  useEffect(() => {
-    const es = new EventSource(`/api/cluster/${env}/events`);
-    es.addEventListener("apps", (e) => {
-      setPayload(JSON.parse((e as MessageEvent).data));
-      setConnected(true);
-    });
-    es.onerror = () => setConnected(false);
+type Streamed<T> = { payload: T | null; connected: boolean };
+
+/** One EventSource per URL, shared by every component reading it; the last payload survives page switches. */
+function streamInto<T>(url: string, event: string): (set: (v: (prev: Streamed<T> | undefined) => Streamed<T>) => void) => () => void {
+  return (set) => {
+    const es = new EventSource(url);
+    es.addEventListener(event, (e) => set(() => ({ payload: JSON.parse((e as MessageEvent).data), connected: true })));
+    es.onerror = () => set((prev) => ({ payload: prev?.payload ?? null, connected: false }));
     return () => es.close();
-  }, [env]);
-  return { payload, connected };
+  };
+}
+
+export function useClusterApps(env: ClusterEnv): Streamed<ClusterAppsPayload> {
+  const s = useShared<Streamed<ClusterAppsPayload>>(`cluster-apps:${env}`, streamInto(`/api/cluster/${env}/events`, "apps"), { keepMs: STREAM_KEEP_MS });
+  return s ?? { payload: null, connected: true };
 }
 
 function StreamBadge({ state, message, connected }: { state: string; message: string | null; connected: boolean }) {
@@ -797,19 +812,10 @@ export function ImageCell({ image, mixed }: { image: (ImageRef & { pr: PrRef | n
 
 // ── App detail ────────────────────────────────────────────────────────────
 
-function useTree(env: ClusterEnv, app: string) {
-  const [payload, setPayload] = useState<ClusterTreePayload | null>(null);
-  const [connected, setConnected] = useState(true);
-  useEffect(() => {
-    const es = new EventSource(`/api/cluster/${env}/apps/${encodeURIComponent(app)}/tree`);
-    es.addEventListener("tree", (e) => {
-      setPayload(JSON.parse((e as MessageEvent).data));
-      setConnected(true);
-    });
-    es.onerror = () => setConnected(false);
-    return () => es.close();
-  }, [env, app]);
-  return { payload, connected };
+function useTree(env: ClusterEnv, app: string): Streamed<ClusterTreePayload> {
+  const url = `/api/cluster/${env}/apps/${encodeURIComponent(app)}/tree`;
+  const s = useShared<Streamed<ClusterTreePayload>>(`cluster-tree:${env}/${app}`, streamInto(url, "tree"), { keepMs: STREAM_KEEP_MS });
+  return s ?? { payload: null, connected: true };
 }
 
 function AppDetail({ env, app, now, toast }: { env: ClusterEnv; app: string; now: number; toast: (t: string, tone?: "ok" | "bad") => void }) {

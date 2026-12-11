@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { shortSha } from "../../core/cluster.ts";
 import { formatAgo } from "../../core/pr.ts";
 import {
@@ -15,36 +15,37 @@ import {
 } from "../../core/workers.ts";
 import { ImageCell } from "./ClusterPage.tsx";
 import { RouteLink, useSearch } from "./router.tsx";
+import { poll, setShared, useShared } from "./store.ts";
 import { Ext } from "./ui.tsx";
 
 const POLL_MS = 30_000;
 
 const isEnv = (v: string | null): v is WorkerEnv => WORKER_ENVS.some((e) => e.id === v);
 
+type WorkersState = { payload: WorkersPayload | null; error: string | null };
+
+async function loadWorkers(force = false) {
+  try {
+    const r = await fetch(`/api/workers${force ? "?refresh=1" : ""}`);
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const payload = (await r.json()) as WorkersPayload;
+    setShared<WorkersState>("workers", { payload, error: null });
+  } catch (e) {
+    const error = `Couldn’t load Workers from the Foreman server: ${(e as Error).message}. Restart the server to pick up the Workers page.`;
+    setShared<WorkersState>("workers", (prev) => ({ payload: prev?.payload ?? null, error }));
+  }
+}
+
 function useWorkers() {
-  const [payload, setPayload] = useState<WorkersPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // PR lookups land after the first answer, and the server refetches Cloudflare when stale.
+  const state = useShared<WorkersState>("workers", () => poll(() => loadWorkers(), POLL_MS), { keepMs: 0 });
   const [refreshing, setRefreshing] = useState(false);
-  const load = useCallback(async (force = false) => {
-    if (force) setRefreshing(true);
-    try {
-      const r = await fetch(`/api/workers${force ? "?refresh=1" : ""}`);
-      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-      setPayload(await r.json());
-      setError(null);
-    } catch (e) {
-      setError(`Couldn’t load Workers from the Foreman server: ${(e as Error).message}. Restart the server to pick up the Workers page.`);
-    } finally {
-      if (force) setRefreshing(false);
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-    // PR lookups land after the first answer, and the server refetches Cloudflare when stale.
-    const t = setInterval(() => document.visibilityState === "visible" && void load(), POLL_MS);
-    return () => clearInterval(t);
-  }, [load]);
-  return { payload, error, refreshing, refresh: () => load(true) };
+  const refresh = async () => {
+    setRefreshing(true);
+    await loadWorkers(true);
+    setRefreshing(false);
+  };
+  return { payload: state?.payload ?? null, error: state?.error ?? null, refreshing, refresh };
 }
 
 /** /workers?env=prd|stg|other: the Cloudflare Workers in each environment, and what each one runs. Read-only. */

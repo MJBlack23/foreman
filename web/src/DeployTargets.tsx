@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
 import type { DeployTargetsPayload } from "../../core/types.ts";
 import { RouteLink } from "./router.tsx";
+import { useShared } from "./store.ts";
 
 const STATE_TEXT = { live: "live", rolling: "rolling", waiting: "waiting", replaced: "replaced", unknown: "unknown" } as const;
 
@@ -9,11 +9,8 @@ const STATE_TEXT = { live: "live", rolling: "rolling", waiting: "waiting", repla
  * Asks Argo once when shown (and every 15s while something is still rolling out).
  */
 export function DeployTargets({ runId, done }: { runId: number; done: boolean }) {
-  const [data, setData] = useState<DeployTargetsPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!done) return;
+  // Shared by every card showing this run, and kept across page switches.
+  const state = useShared<{ data: DeployTargetsPayload | null; error: string | null }>(done ? `targets:${runId}` : null, (set) => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const load = async () => {
@@ -23,11 +20,10 @@ export function DeployTargets({ runId, done }: { runId: number; done: boolean })
         if (cancelled) return;
         if (!res.ok) throw new Error(body.error ?? res.statusText);
         const p = body as DeployTargetsPayload;
-        setData(p);
-        setError(null);
+        set({ data: p, error: null });
         if (p.targets.some((t) => t.state === "rolling" || t.state === "waiting")) timer = setTimeout(load, 15_000);
       } catch (e) {
-        if (!cancelled) setError((e as Error).message);
+        if (!cancelled) set((prev) => ({ data: prev?.data ?? null, error: (e as Error).message }));
       }
     };
     void load();
@@ -35,7 +31,9 @@ export function DeployTargets({ runId, done }: { runId: number; done: boolean })
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [runId, done]);
+  }, { keepMs: 0 });
+  const data = state?.data ?? null;
+  const error = state?.error ?? null;
 
   if (!done) return null;
   if (error) return error.includes("not one of your runs") ? null : <p className="muted small">Cluster status unavailable: {error}</p>;

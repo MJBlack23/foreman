@@ -4,6 +4,27 @@ import type { NightShiftState } from "../../core/nightShift.ts";
 import type { QueueState } from "../../core/queue.ts";
 import type { Snapshot } from "../../core/types.ts";
 
+/**
+ * The last of each pushed state, kept for this tab, so a reload (every new
+ * build reloads the page) paints at once instead of waiting for the stream.
+ */
+const CACHE_PREFIX = "foreman:last:";
+function cached<T>(event: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(CACHE_PREFIX + event);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function remember(event: string, raw: string) {
+  try {
+    sessionStorage.setItem(CACHE_PREFIX + event, raw);
+  } catch {
+    // Full or blocked: the stream still works, a reload just starts empty.
+  }
+}
+
 /** Live state pushed by the server over SSE. EventSource reconnects on its own. */
 export function useSnapshot(): {
   snapshot: Snapshot | null;
@@ -12,10 +33,10 @@ export function useSnapshot(): {
   queue: QueueState | null;
   connected: boolean;
 } {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [nightShift, setNightShift] = useState<NightShiftState | null>(null);
-  const [ideas, setIdeas] = useState<Idea[] | null>(null);
-  const [queue, setQueue] = useState<QueueState | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(() => cached("snapshot"));
+  const [nightShift, setNightShift] = useState<NightShiftState | null>(() => cached("nightshift"));
+  const [ideas, setIdeas] = useState<Idea[] | null>(() => cached("ideas"));
+  const [queue, setQueue] = useState<QueueState | null>(() => cached("queue"));
   const [connected, setConnected] = useState(false);
   useEffect(() => {
     // The server polls GitHub only while some Foreman page is focused, so say when this one is.
@@ -37,10 +58,16 @@ export function useSnapshot(): {
     window.addEventListener("blur", onChange);
     document.addEventListener("visibilitychange", onChange);
     const es = new EventSource(`/api/events?client=${client}&focused=${focused() ? 1 : 0}`);
-    es.addEventListener("snapshot", (e) => setSnapshot(JSON.parse((e as MessageEvent).data)));
-    es.addEventListener("nightshift", (e) => setNightShift(JSON.parse((e as MessageEvent).data)));
-    es.addEventListener("ideas", (e) => setIdeas(JSON.parse((e as MessageEvent).data)));
-    es.addEventListener("queue", (e) => setQueue(JSON.parse((e as MessageEvent).data)));
+    const on = <T,>(event: string, set: (v: T) => void) =>
+      es.addEventListener(event, (e) => {
+        const raw = (e as MessageEvent).data as string;
+        set(JSON.parse(raw));
+        remember(event, raw);
+      });
+    on("snapshot", setSnapshot);
+    on("nightshift", setNightShift);
+    on("ideas", setIdeas);
+    on("queue", setQueue);
     // A reconnect reuses the URL's focus value from page load, so correct it.
     es.onopen = () => {
       setConnected(true);

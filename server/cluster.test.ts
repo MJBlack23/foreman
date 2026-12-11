@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArgoClient, ArgoError } from "./argo.ts";
 import { clusterRoutes, ClusterService, dashboardOrigins, originAllowed } from "./cluster.ts";
 import { loadArgoConfig, parseEnvFile } from "./config.ts";
@@ -90,6 +90,7 @@ describe("against a fake Argo", () => {
   });
 
   afterEach(async () => {
+    svc.dispose();
     await fake.close();
   });
 
@@ -205,6 +206,34 @@ describe("against a fake Argo", () => {
     const res = await post("/api/cluster/prd/apps/argocd/restart", { confirm: "argocd" });
     expect(res.status).toBe(404);
     expect(fake.state.restarts).toHaveLength(0);
+  });
+
+  it("shares one Argo tree watch between pages showing the same app", async () => {
+    const argo = svc.client("prd");
+    const watch = vi.spyOn(argo, "watchTree");
+    const fetch = vi.spyOn(argo, "tree");
+    const live = (seen: unknown[]) =>
+      vi.waitFor(() => expect(seen.some((p) => (p as { state: string; tree: unknown }).state === "live" && (p as { tree: unknown }).tree)).toBe(true));
+    const a: unknown[] = [];
+    const b: unknown[] = [];
+    const offA = svc.treeWatcher("prd", "users").subscribe((p) => a.push(p));
+    await live(a);
+    const offB = svc.treeWatcher("prd", "users").subscribe((p) => b.push(p));
+    // The second page gets the current tree at once, with no new Argo calls.
+    expect((b[0] as { tree: unknown }).tree).not.toBeNull();
+    expect(watch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    offA();
+    offB();
+  });
+
+  it("works out a run's deploy targets once for every card asking", async () => {
+    const compute = vi.fn(async (runId: number) => ({ runId, headSha: "abc", targets: [], notes: [] }));
+    (svc as unknown as { computeDeployTargets: typeof compute }).computeDeployTargets = compute;
+    const [x, y] = await Promise.all([svc.deployTargets(7), svc.deployTargets(7)]);
+    await svc.deployTargets(7);
+    expect(x).toBe(y);
+    expect(compute).toHaveBeenCalledTimes(1);
   });
 
   it("streams log lines", async () => {
