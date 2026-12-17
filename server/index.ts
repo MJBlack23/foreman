@@ -8,6 +8,7 @@ import { streamSSE } from "hono/streaming";
 import { clusterRoutes, ClusterService, dashboardOrigins, macConfirm, originAllowed } from "./cluster.ts";
 import { loadArgoConfig, loadConfig } from "./config.ts";
 import { getSetting, importLegacy, openDb, setSetting } from "./db.ts";
+import { NIGHT_SHIFT_APPROVED_LABEL, NIGHT_SHIFT_REVIEW_LABEL, needsReReview } from "../core/pr.ts";
 import { ghToken, GitHub } from "./github.ts";
 import { HiddenPrsStore, hiddenPrRoutes } from "./hiddenPrs.ts";
 import { ideaRoutes, IdeasStore } from "./ideas.ts";
@@ -185,6 +186,27 @@ app.post("/api/viewed", async (c) => {
   store.markViewed(ids);
   poller.republish();
   return c.json({ ok: true });
+});
+
+/** Re-review: remove and re-add night-shift-review on a PR whose review looks stuck (see needsReReview). */
+app.post("/api/prs/:number/re-review", async (c) => {
+  if (!originAllowed(c.req.header("origin"), c.req.header("content-type"), origins)) {
+    return c.json({ error: "Forbidden: this must come from the dashboard page." }, 403);
+  }
+  const number = Number(c.req.param("number"));
+  const pr = poller.snapshot().prs.find((p) => p.number === number);
+  if (!pr) return c.json({ error: `#${c.req.param("number")} isn't one of the PRs Foreman watches` }, 404);
+  if (!needsReReview(pr, Date.now())) {
+    return c.json({ error: `#${number} needs ${NIGHT_SHIFT_REVIEW_LABEL}, no ${NIGHT_SHIFT_APPROVED_LABEL}, and 10 quiet minutes before a re-review` }, 409);
+  }
+  try {
+    const result = await gh.reReview(number);
+    console.log(`[github] re-review #${number}: ${result}`);
+    void poller.refreshNow();
+    return c.json({ result });
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 502);
+  }
 });
 
 clusterRoutes(app, cluster);

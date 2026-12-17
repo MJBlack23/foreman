@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { formatAgo } from "../../core/pr.ts";
+import { formatAgo, NIGHT_SHIFT_REVIEW_LABEL, needsReReview } from "../../core/pr.ts";
 import { STATUS_LABEL } from "../../core/status.ts";
 import { matchesQuery } from "../../core/tickets.ts";
 import type { PrView, Ticket } from "../../core/types.ts";
 import { isBlockedState, type TicketState } from "../../core/queue.ts";
+import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { PrDetails, prTone } from "./PrDetails.tsx";
 import { ChecksBadge, Ext, hhmm, PrLabels, ReviewBadge, ReviewDetail } from "./ui.tsx";
 
@@ -42,6 +43,14 @@ async function setPrHidden(number: number, hidden: boolean) {
   if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.statusText);
 }
 
+/** Remove and re-add night-shift-review, so night-shift's review task runs again. */
+async function requestReReview(number: number): Promise<"started" | "not-labelled" | "approved"> {
+  const res = await fetch(`/api/prs/${number}/re-review`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  const body = (await res.json().catch(() => ({}))) as { result?: "started" | "not-labelled" | "approved"; error?: string };
+  if (!res.ok || !body.result) throw new Error(body.error ?? res.statusText);
+  return body.result;
+}
+
 export function PrTabs({
   prs,
   typicalMs,
@@ -76,6 +85,27 @@ export function PrTabs({
     return set;
   }, [hidden, pending]);
   const searchRef = useRef<HTMLInputElement>(null);
+  const toasts = useToasts();
+  // PRs with a re-review on its way to GitHub, so the button can't be clicked twice.
+  const [reReviewing, setReReviewing] = useState<Set<number>>(() => new Set());
+
+  const reReview = async (n: number) => {
+    setReReviewing((s) => new Set(s).add(n));
+    try {
+      const result = await requestReReview(n);
+      if (result === "started") toasts.push(`Re-labelled #${n} with ${NIGHT_SHIFT_REVIEW_LABEL}: night-shift's review task should start shortly.`);
+      else if (result === "approved") toasts.push(`#${n} is already night-shift-approved.`);
+      else toasts.push(`#${n} no longer has ${NIGHT_SHIFT_REVIEW_LABEL}: the review has probably started.`);
+    } catch (e) {
+      toasts.push(`Couldn’t re-review #${n}: ${(e as Error).message}`, "bad");
+    } finally {
+      setReReviewing((s) => {
+        const next = new Set(s);
+        next.delete(n);
+        return next;
+      });
+    }
+  };
 
   // "/" jumps to the search box, like GitHub.
   useEffect(() => {
@@ -142,6 +172,7 @@ export function PrTabs({
 
   return (
     <section>
+      <Toasts items={toasts.items} onDismiss={toasts.dismiss} />
       <div className="search">
         <SearchIcon />
         <input
@@ -222,6 +253,8 @@ export function PrTabs({
               ticketStates={ticketStates}
               hidden={current === "hidden"}
               onHide={(hide) => void setHidden(pr.number, hide)}
+              reReviewing={reReviewing.has(pr.number)}
+              onReReview={() => void reReview(pr.number)}
             />
           ))}
         </ul>
@@ -239,6 +272,8 @@ function PrCard({
   ticketStates,
   hidden,
   onHide,
+  reReviewing,
+  onReReview,
 }: {
   pr: PrView;
   expanded: boolean;
@@ -249,6 +284,9 @@ function PrCard({
   /** Shown in the Hidden tab: offers Unhide instead of the hide button. */
   hidden: boolean;
   onHide: (hide: boolean) => void;
+  /** A re-review request is in flight. */
+  reReviewing: boolean;
+  onReReview: () => void;
 }) {
   return (
     <li
@@ -318,6 +356,20 @@ function PrCard({
       <div className="pr-review">
         <ReviewBadge review={pr.review} />
         {pr.state === "open" && <ChecksBadge checks={pr.checks} />}
+        {needsReReview(pr, now) && (
+          <button
+            className="button re-review"
+            disabled={reReviewing}
+            title={`Has ${NIGHT_SHIFT_REVIEW_LABEL} but no review started in ${formatAgo(pr.updatedAt, now).replace(" ago", "")}. Removes and re-adds the label so night-shift reviews it again.`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onReReview();
+            }}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            {reReviewing ? "Re-reviewing…" : "Re-review"}
+          </button>
+        )}
       </div>
       <ReviewDetail review={pr.review} />
 

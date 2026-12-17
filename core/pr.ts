@@ -86,3 +86,25 @@ export function extractSummary(body: string | null | undefined, maxChars = 1500)
   if (!text) return null;
   return text.length > maxChars ? `${text.slice(0, maxChars).trimEnd()}…` : text;
 }
+
+/** Night-shift's review task starts when this label is added, and removes it first thing. */
+export const NIGHT_SHIFT_REVIEW_LABEL = "night-shift-review";
+/** The review adds this when it finds nothing blocking. */
+export const NIGHT_SHIFT_APPROVED_LABEL = "night-shift-approved";
+/** How long a PR sits untouched with night-shift-review before Re-review is offered. */
+export const RE_REVIEW_AFTER_MS = 10 * 60_000;
+
+/**
+ * An open PR whose night-shift review looks stuck: it still has night-shift-review
+ * (the review removes it when it starts), isn't night-shift-approved, and
+ * nothing has touched it for 10 minutes. Adding the label bumps updated_at, so
+ * updated_at stands in for when the label went on.
+ */
+export function needsReReview(pr: Pick<GhPr, "state" | "labels" | "updatedAt">, nowMs: number): boolean {
+  return (
+    pr.state === "open" &&
+    pr.labels.includes(NIGHT_SHIFT_REVIEW_LABEL) &&
+    !pr.labels.includes(NIGHT_SHIFT_APPROVED_LABEL) &&
+    nowMs - Date.parse(pr.updatedAt) >= RE_REVIEW_AFTER_MS
+  );
+}

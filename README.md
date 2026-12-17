@@ -145,6 +145,7 @@ On its first start the database imports the old JSON files from `~/Library/Appli
 - `web/`: React + Vite page. It reads only from the server and never calls GitHub.
   - `/` shows a 90-day merge chart with a 7-day average and 24h / 7d / 30d totals, the PR cards (click one to expand it to full width with its summary and CI run), and the deploy-runs panel (a live hero for one run plus the list).
   - Hide a PR with the eye button on its card: it leaves Open and Merged & closed for a Hidden tab (shown only while something is hidden) with Unhide, and its events stop notifying and counting as new. Hidden PR numbers are saved in the `hidden_prs` table.
+  - An open PR that still has `night-shift-review`, doesn't have `night-shift-approved`, and hasn't changed for 10 minutes shows Re-review. Night-shift's review task removes that label as soon as it starts, so a label left on means the review never ran. Re-review removes the label and adds it back, which sends GitHub a new `labeled` event and starts the review task again. The server checks the PR's labels again first, and does nothing if the review has started or the PR is approved.
   - `/notifications` (the bell) shows each event in detail. Events count as read after the page has been in view for a few seconds.
   - The Options menu in the top bar picks whose PRs to watch: mine (`author:@me`), claude[bot] (`author:app/claude`), or both. It's saved in the database and also filters notifications.
 

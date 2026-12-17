@@ -12,6 +12,7 @@ import {
   type RestSearchItem,
   restPr,
 } from "../core/ghRest.ts";
+import { NIGHT_SHIFT_APPROVED_LABEL, NIGHT_SHIFT_REVIEW_LABEL } from "../core/pr.ts";
 import type { AuthorKey, ChecksState, GhJob, GhPr, GhRun, RateBucket, RateLimits } from "../core/types.ts";
 import { REPO_NAME, REPO_OWNER, WORKFLOW_FILE } from "./config.ts";
 
@@ -26,6 +27,9 @@ export function ghToken(): string {
 
 /** PR details fetched at a time, per search. GitHub asks for modest concurrency. */
 const DETAIL_CONCURRENCY = 6;
+
+/** Pause between removing night-shift-review and adding it back in reReview. */
+const RE_LABEL_DELAY_MS = 1_000;
 
 /**
  * Thin REST client that sends If-None-Match with the last ETag for each URL.
@@ -286,6 +290,32 @@ export class GitHub {
       );
     });
     return out;
+  }
+
+  /**
+   * Starts night-shift's review again: removes night-shift-review and adds it
+   * back, so GitHub sends a fresh `labeled` event to the review task. Reads the
+   * labels live first, so a review that just started (and took the label off)
+   * or just approved isn't kicked again.
+   */
+  async reReview(number: number): Promise<"started" | "not-labelled" | "approved"> {
+    this.checkCooldown();
+    const repo = { owner: REPO_OWNER, repo: REPO_NAME, issue_number: number };
+    try {
+      const { data } = await this.octokit.request("GET /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...repo, per_page: 100 });
+      const names = data.map((l) => l.name);
+      if (names.includes(NIGHT_SHIFT_APPROVED_LABEL)) return "approved";
+      if (!names.includes(NIGHT_SHIFT_REVIEW_LABEL)) return "not-labelled";
+      await this.octokit.request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...repo, name: NIGHT_SHIFT_REVIEW_LABEL });
+      // Let the removal land on its own before the label goes back on, so GitHub
+      // records (and sends) the unlabel and the new label as separate events.
+      await new Promise((r) => setTimeout(r, RE_LABEL_DELAY_MS));
+      await this.octokit.request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...repo, labels: [NIGHT_SHIFT_REVIEW_LABEL] });
+      this.onSuccess();
+      return "started";
+    } catch (e) {
+      throw this.onError(e);
+    }
   }
 
   async workflowRuns(): Promise<GhRun[]> {

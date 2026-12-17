@@ -6,7 +6,7 @@ import { T0, iso, job, min, pr, run, step } from "./fixtures.ts";
 import { matchRunToPr } from "./match.ts";
 import { mergeStats, niceMax, rollingAverage } from "./stats.ts";
 import { attachedTickets, matchesQuery, parseLinkback, resolveTickets, ticketHints } from "./tickets.ts";
-import { extractSummary, formatAgo, reviewSummary, riskLevel, riskTone, splitLabels } from "./pr.ts";
+import { extractSummary, formatAgo, needsReReview, reviewSummary, riskLevel, riskTone, splitLabels } from "./pr.ts";
 import { diffUnseen, planNotifications, pruneSeen } from "./seen.ts";
 import { findFailedJob, prStatus } from "./status.ts";
 import { buildMyRuns, buildPrViews, isDeployRun, pickFeatured } from "./view.ts";
@@ -535,5 +535,19 @@ describe("PR poll timing", () => {
     expect(pollProgress(last, next, 30 * S)).toBe(0.5);
     expect(pollProgress(last, next, 90 * S)).toBe(1);
     expect(pollProgress(null, next, 30 * S)).toBe(0);
+  });
+});
+
+describe("needsReReview", () => {
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  const base = { state: "open" as const, labels: ["night-shift-review"], updatedAt: "2026-12-14T11:49:00Z" };
+  it("offers a re-review once the label has sat 10 minutes", () => {
+    expect(needsReReview(base, now)).toBe(true);
+    expect(needsReReview({ ...base, updatedAt: "2026-12-14T11:55:00Z" }, now)).toBe(false);
+  });
+  it("skips approved, unlabelled and closed PRs", () => {
+    expect(needsReReview({ ...base, labels: ["night-shift-review", "night-shift-approved"] }, now)).toBe(false);
+    expect(needsReReview({ ...base, labels: [] }, now)).toBe(false);
+    expect(needsReReview({ ...base, state: "closed" }, now)).toBe(false);
   });
 });
