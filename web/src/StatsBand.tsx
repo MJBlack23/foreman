@@ -172,18 +172,21 @@ function MergeChart({ daily, avg }: { daily: DayCount[]; avg: number[] }) {
           </div>
         </div>
       )}
-      <table className="sr-only">
-        <caption>Merges per day</caption>
-        <tbody>
-          {daily.map((d, i) => (
-            <tr key={d.day}>
-              <th scope="row">{longDay(d.day)}</th>
-              <td>{d.count} merged</td>
-              <td>{avg[i]!.toFixed(1)} 7-day average</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {/* The wrapper is what hides it: a table ignores height and would stretch the page by its full length. */}
+      <div className="sr-only">
+        <table>
+          <caption>Merges per day</caption>
+          <tbody>
+            {daily.map((d, i) => (
+              <tr key={d.day}>
+                <th scope="row">{longDay(d.day)}</th>
+                <td>{d.count} merged</td>
+                <td>{avg[i]!.toFixed(1)} 7-day average</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
