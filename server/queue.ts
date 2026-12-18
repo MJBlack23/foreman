@@ -36,7 +36,7 @@ const ISSUES_QUERY = `query Queue($after: String) {
       createdAt updatedAt startedAt
       state { name type color position }
       team { key }
-      project { name url progress targetDate lead { isMe name displayName } status { name type } }
+      project { name url progress targetDate lead { isMe name displayName } status { name type } initiatives(first: 1) { nodes { id name url } } }
       projectMilestone { id name targetDate progress sortOrder }
       cycle { number endsAt }
       assignee { name displayName isMe }

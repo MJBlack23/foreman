@@ -1,6 +1,6 @@
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useState } from "react";
 import { formatAgo } from "../../core/pr.ts";
-import { buildBoard, isBlockedState, type MilestoneInfo, type ProjectBoard, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, sendDisabledReason, withNightShift } from "../../core/queue.ts";
+import { buildBoard, groupByInitiative, isBlockedState, type MilestoneInfo, type ProjectBoard, NIGHT_SHIFT_LABEL, type QueueItem, type QueueState, sendDisabledReason, withNightShift } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { RouteLink } from "./router.tsx";
 import { Ext, shortDate } from "./ui.tsx";
@@ -95,6 +95,8 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
   // A saved pick that has gone (project finished, or filtered out) falls back to the first project.
   const current = picked !== null && (picked === ALL || boards.some((b) => b.key === picked)) ? picked : (boards[0]?.key ?? ALL);
   const visible = current === ALL ? boards : boards.filter((b) => b.key === current);
+  const initiatives = groupByInitiative(boards);
+  const anyInitiative = initiatives.some((g) => g.initiative);
   const card = (i: QueueItem) => (
     <QueueCard
       key={i.id}
@@ -159,21 +161,40 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
           <nav className="status-picker" aria-label="Projects">
             <div className="status-picker-label">Projects</div>
             <PickButton active={current === ALL} onClick={() => setPicked(ALL)} label="All projects" count={shown.length} />
-            {boards.map((b) => (
-              <PickButton
-                key={b.key}
-                active={current === b.key}
-                onClick={() => setPicked(b.key)}
-                label={b.project?.name ?? "No project"}
-                count={b.count}
-                tone={b.project ? projectTone(b.project.status?.type) : "none"}
-                title={b.project?.status?.name}
-              />
+            {initiatives.map((g) => (
+              <Fragment key={g.initiative?.id ?? "none"}>
+                {anyInitiative && (
+                  <div className="status-picker-initiative" title={g.initiative?.name ?? "Projects in no initiative"}>
+                    {g.initiative?.name ?? "No initiative"}
+                  </div>
+                )}
+                {g.boards.map((b) => (
+                  <PickButton
+                    key={b.key}
+                    active={current === b.key}
+                    onClick={() => setPicked(b.key)}
+                    label={b.project?.name ?? "No project"}
+                    count={b.count}
+                    tone={b.project ? projectTone(b.project.status?.type) : "none"}
+                    title={b.project ? `${b.project.kind === "parent" ? "Parent ticket" : "Project"}${b.project.status ? `: ${b.project.status.name}` : ""}` : undefined}
+                  />
+                ))}
+              </Fragment>
             ))}
           </nav>
           <div className="status-boards">
-            {visible.map((b) => (
-              <ProjectSection key={b.key} board={b} now={now} collapsed={collapsed} card={card} />
+            {groupByInitiative(visible).map((g) => (
+              <Fragment key={g.initiative?.id ?? "none"}>
+                {anyInitiative && current === ALL && (
+                  <h2 className="status-initiative-head">
+                    <InitiativeIcon />
+                    {g.initiative ? <Ext href={g.initiative.url}>{g.initiative.name}</Ext> : <span className="muted">No initiative</span>}
+                  </h2>
+                )}
+                {g.boards.map((b) => (
+                  <ProjectSection key={b.key} board={b} now={now} collapsed={collapsed} card={card} />
+                ))}
+              </Fragment>
             ))}
           </div>
         </div>
@@ -245,8 +266,10 @@ function ProjectSection({
     <section className={`status-project ${folded ? "folded" : ""}`} aria-label={name}>
       <div className="status-project-head">
         <FoldButton folded={folded} onClick={() => collapsed.toggle(key)} label={name} />
-        <ProjectIcon />
+        {p?.kind === "parent" ? <TicketIcon /> : <ProjectIcon />}
         <h2>{p ? <Ext href={p.url}>{p.name}</Ext> : <span className="muted">No project</span>}</h2>
+        {p?.kind === "parent" && <span className="muted small">Parent ticket</span>}
+        {p?.initiative && <span className="pill grey" title="Initiative">{p.initiative.name}</span>}
         {p?.status && <span className={`pill ${projectTone(p.status.type)}`}>{p.status.name}</span>}
         <span className="muted small">
           {b.count} issue{b.count === 1 ? "" : "s"}
@@ -368,6 +391,23 @@ function PlaneIcon() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />
+    </svg>
+  );
+}
+
+function TicketIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 12h8M12 8v8" />
+    </svg>
+  );
+}
+
+function InitiativeIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M4 22V4a1 1 0 0 1 1-1h12l-2 4 2 4H5" />
     </svg>
   );
 }

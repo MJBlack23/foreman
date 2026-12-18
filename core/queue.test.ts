@@ -5,6 +5,7 @@ import {
   buildBoard,
   buildQueue,
   compareIds,
+  groupByInitiative,
   type LinearIssue,
   parseIssue,
   parsePr,
@@ -327,5 +328,68 @@ describe("lanes follow the project or parent", () => {
       ["A-2", "progress"],
       ["A-1", "next"],
     ]);
+  });
+});
+
+describe("parent tickets and initiatives on the board", () => {
+  const board = (issues: LinearIssue[]) => buildBoard(build(issues).items);
+  const parentRef = (id: string) => ({ id, title: `Parent ${id}`, url: `https://linear.app/cloudspot/issue/${id}`, state: "In Progress", stateType: "started" });
+  const proj = (name: string, initiative: string | null) => ({
+    name,
+    url: `https://linear.app/p/${name}`,
+    ledByMe: true,
+    status: { name: "In Progress", type: "started" },
+    initiative: initiative ? { id: initiative, name: initiative, url: `https://linear.app/i/${initiative}` } : null,
+  });
+
+  it("groups sub-issues with no project under their parent ticket", () => {
+    const boards = board([issue("PLAT-2", { parent: parentRef("PLAT-1") }), issue("PLAT-3", { parent: parentRef("PLAT-1") }), issue("PLAT-9")]);
+    expect(boards.map((b) => [b.project?.name ?? null, b.project?.kind ?? null, b.count])).toEqual([
+      ["PLAT-1 Parent PLAT-1", "parent", 2],
+      [null, null, 1],
+    ]);
+  });
+
+  it("puts a queued parent in its own group with its sub-issues, and walks up to the top parent", () => {
+    const boards = board([
+      issue("PLAT-1"),
+      issue("PLAT-2", { parent: parentRef("PLAT-1") }),
+      issue("PLAT-3", { parent: parentRef("PLAT-2") }),
+    ]);
+    expect(boards).toHaveLength(1);
+    expect(boards[0]!.project?.name).toBe("PLAT-1 Issue PLAT-1");
+    expect(boards[0]!.count).toBe(3);
+  });
+
+  it("keeps sub-issues that have a project in that project", () => {
+    const boards = board([issue("PLAT-2", { parent: parentRef("PLAT-1"), project: proj("Alpha", null) })]);
+    expect(boards.map((b) => b.project?.name)).toEqual(["Alpha"]);
+  });
+
+  it("orders boards by initiative, those with none last", () => {
+    const boards = board([
+      issue("PLAT-1", { project: proj("Zed", "Growth") }),
+      issue("PLAT-2", { project: proj("Alpha", null) }),
+      issue("PLAT-3", { project: proj("Beta", "Core") }),
+      issue("PLAT-4", { project: proj("Gamma", "Growth") }),
+    ]);
+    expect(boards.map((b) => b.project?.name)).toEqual(["Beta", "Gamma", "Zed", "Alpha"]);
+    expect(groupByInitiative(boards).map((g) => [g.initiative?.name ?? null, g.boards.length])).toEqual([
+      ["Core", 1],
+      ["Growth", 2],
+      [null, 1],
+    ]);
+  });
+
+  it("reads the project's initiative from Linear", () => {
+    const parsed = parseIssue({
+      identifier: "PLAT-1",
+      title: "x",
+      url: "u",
+      createdAt: daysAgo(1),
+      updatedAt: daysAgo(1),
+      project: { name: "P", url: "pu", status: null, initiatives: { nodes: [{ id: "i1", name: "Core", url: "iu" }] } },
+    });
+    expect(parsed.project?.initiative).toEqual({ id: "i1", name: "Core", url: "iu" });
   });
 });

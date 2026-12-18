@@ -4,7 +4,7 @@ import { isRunActive, matchRunToPr } from "../core/match.ts";
 import { nextPrPollMs } from "../core/poll.ts";
 import { buildServices } from "../core/pr.ts";
 import { diffUnseen, planNotifications, type PlannedNotification } from "../core/seen.ts";
-import { AUTHOR_KEYS, type AuthorKey, type GhJob, type GhPr, type GhRun, type JobsPayload, SNAPSHOT_SCHEMA, type Snapshot } from "../core/types.ts";
+import { AUTHOR_KEYS, type AuthorKey, TEAMMATE_KEYS, type GhJob, type GhPr, type GhRun, type JobsPayload, SNAPSHOT_SCHEMA, type Snapshot } from "../core/types.ts";
 import { resolveTickets } from "../core/tickets.ts";
 import { buildMyRuns, buildPrViews, isDeployRun, myBranchRuns, pickFeatured } from "../core/view.ts";
 import { LIVE_JOBS_MIN_AGE_MS, PRS_EVERY_MS, REPO_NAME, REPO_OWNER, RUNS_EVERY_MS, STATS_DAYS, STATS_EVERY_MS } from "./config.ts";
@@ -26,7 +26,7 @@ export class Poller {
   /** Final jobs of my finished runs, fetched once each for the side panel's K8S check. */
   private panelJobs = new Map<number, GhJob[]>();
   private lastPrPollMs = 0;
-  private merges: { byAuthor: Record<AuthorKey, string[]>; fetchedAt: string } | null = null;
+  private merges: { byAuthor: Partial<Record<AuthorKey, string[]>>; fetchedAt: string } | null = null;
   private lastPollAt: string | null = null;
   private lastError: string | null = null;
   /** Until the first fully successful poll, unseen events collapse into one summary. */
@@ -175,8 +175,8 @@ export class Poller {
   }
 
   private async refreshPrs() {
-    // Four searches; with the search budget nearly gone, keep the last PRs until it resets.
-    if (this.gh.budgetLow("search", 4)) {
+    // Five searches; with the search budget nearly gone, keep the last PRs until it resets.
+    if (this.gh.budgetLow("search", 5)) {
       console.warn("[poll] GitHub search budget nearly used up; keeping the last PRs until it resets");
       return;
     }
@@ -184,9 +184,13 @@ export class Poller {
     const since = new Date(Math.floor((Date.now() - EVENT_WINDOW_MS) / 3_600_000) * 3_600_000)
       .toISOString()
       .replace(/\.\d{3}Z$/, "Z");
-    // Both authors are always fetched; the saved preference filters in compute().
+    // Both pickable authors are always fetched; the saved preference filters in compute().
     const lists = await Promise.all(
-      AUTHOR_KEYS.flatMap((a) => [this.gh.searchPrs(a, "is:open"), this.gh.searchPrs(a, `is:closed closed:>=${since}`)]),
+      [
+        ...AUTHOR_KEYS.flatMap((a) => [this.gh.searchPrs(a, "is:open"), this.gh.searchPrs(a, `is:closed closed:>=${since}`)]),
+        // Teammates' open PRs only, for the "Needs you" lane.
+        ...TEAMMATE_KEYS.map((a) => this.gh.searchPrs(a, "is:open")),
+      ],
     );
     this.prs = new Map(resolveTickets(lists.flat()).map((p) => [p.number, p]));
     this.gh.keepOnly(new Set(this.prs.keys()));
@@ -270,7 +274,7 @@ export class Poller {
    * finished run's jobs never change) so that check has data.
    */
   private async refreshPanelJobs() {
-    const mine = myBranchRuns(this.runs, [...this.prs.values()], this.login);
+    const mine = myBranchRuns(this.runs, [...this.prs.values()].filter((p) => !TEAMMATE_KEYS.includes(p.author)), this.login);
     const need = mine.filter(
       (r) => !isRunActive(r) && !this.panelJobs.has(r.id) && !this.jobs.get(r.id)?.final && isDeployRun(r, undefined),
     );
@@ -312,8 +316,10 @@ export class Poller {
       (p) =>
         allowed.has(p.author) && (p.state === "open" || nowMs - Date.parse(p.closedAt ?? p.updatedAt) <= EVENT_WINDOW_MS),
     );
+    // Teammates' open PRs are shown (only in "Needs you") but make no events, runs or notifications.
+    const teammates = [...this.prs.values()].filter((p) => TEAMMATE_KEYS.includes(p.author) && p.state === "open");
     const jobsByRun = new Map([...this.jobs].map(([id, c]) => [id, c.jobs] as const));
-    const views = buildPrViews({ prs, runs: this.runs, jobsByRun, nowMs });
+    const views = buildPrViews({ prs: [...prs, ...teammates], runs: this.runs, jobsByRun, nowMs });
     const events = buildEvents(
       prs.map((pr) => {
         const run = matchRunToPr(pr, this.runs);
@@ -347,7 +353,7 @@ export class Poller {
       hiddenPrs,
       ...this.panelRuns(jobsByRun, prs, allowed),
       merges: this.merges
-        ? { mergedAts: prefs.authors.flatMap((a) => this.merges!.byAuthor[a]), fetchedAt: this.merges.fetchedAt }
+        ? { mergedAts: prefs.authors.flatMap((a) => this.merges!.byAuthor[a] ?? []), fetchedAt: this.merges.fetchedAt }
         : null,
       events: events.map((e) => ({ ...e, isNew: !viewed.has(e.id) && !hidden.has(e.prNumber) })),
     };

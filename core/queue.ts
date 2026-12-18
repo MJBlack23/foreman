@@ -71,6 +71,16 @@ export interface ProjectInfo {
   /** 0–1, as Linear works it out. */
   progress?: number | null;
   targetDate?: string | null;
+  /** The Linear initiative the project belongs to (the first, if several). */
+  initiative?: InitiativeInfo | null;
+  /** "parent": not a Linear project but a parent ticket whose sub-issues have no project, shown as one. */
+  kind?: "project" | "parent";
+}
+
+export interface InitiativeInfo {
+  id: string;
+  name: string;
+  url: string;
 }
 
 export interface MilestoneInfo {
@@ -206,6 +216,7 @@ export function parseIssue(n: Raw): LinearIssue {
           lead: n.project.lead ? n.project.lead.displayName || n.project.lead.name || null : null,
           progress: typeof n.project.progress === "number" ? n.project.progress : null,
           targetDate: n.project.targetDate ?? null,
+          initiative: parseInitiative(n.project.initiatives?.nodes?.[0]),
         }
       : null,
     milestone: n.projectMilestone?.id
@@ -227,6 +238,11 @@ export function parseIssue(n: Raw): LinearIssue {
     labels: (n.labels?.nodes ?? []).map((l: Raw) => l.name).filter((x: unknown): x is string => typeof x === "string"),
     prs,
   };
+}
+
+function parseInitiative(n: Raw | undefined): InitiativeInfo | null {
+  if (!n?.id || typeof n.name !== "string") return null;
+  return { id: n.id, name: n.name, url: n.url ?? "" };
 }
 
 // ── Branch matching ─────────────────────────────────────────────────────────
@@ -382,6 +398,41 @@ const columnRank = (c: BoardColumn) => (isBlockedState(c) ? -1 : (STATE_TYPE_ORD
 /** Projects being worked on first, paused ones last, then the issues with no project. */
 const PROJECT_ORDER: Record<string, number> = { started: 0, planned: 1, backlog: 2, paused: 3 };
 
+/** A parent ticket's workflow state type, as the nearest project status type. */
+const PARENT_STATUS: Record<string, string> = { started: "started", unstarted: "planned", backlog: "backlog", triage: "backlog" };
+
+/** A parent ticket shown as a project: its sub-issues with no project are grouped under it. */
+export function parentAsProject(p: { id: string; title: string; url: string; state: string | null; stateType: string | null }): ProjectInfo {
+  return {
+    name: `${p.id} ${p.title}`,
+    url: p.url,
+    ledByMe: false,
+    status: p.state ? { name: p.state, type: PARENT_STATUS[p.stateType ?? ""] ?? p.stateType ?? "" } : null,
+    kind: "parent",
+    initiative: null,
+  };
+}
+
+/**
+ * The project an item's board is: its Linear project, else (walking up parents
+ * it shares the board with) the top parent ticket, else none. A ticket with
+ * sub-issues on the board and no project or parent of its own heads its own group.
+ */
+export function boardProject(item: QueueItem, byId: ReadonlyMap<string, QueueItem>, parents: ReadonlySet<string>): ProjectInfo | null {
+  let cur = item;
+  for (let depth = 0; depth < 6; depth++) {
+    if (cur.project) return cur.project;
+    if (!cur.parent) break;
+    const next = byId.get(cur.parent.id);
+    if (!next) return parentAsProject(cur.parent);
+    cur = next;
+  }
+  if (cur !== item || parents.has(cur.id)) {
+    return parentAsProject({ id: cur.id, title: cur.title, url: cur.url, state: cur.state.name, stateType: cur.state.type });
+  }
+  return null;
+}
+
 /** "PLAT-2104" → ["PLAT", 2104], so PLAT-99 comes before PLAT-100. */
 function idParts(id: string): [string, number] {
   const m = /^(.*?)-?(\d+)$/.exec(id);
@@ -417,7 +468,10 @@ export function buildBoard(items: QueueItem[]): ProjectBoard[] {
   for (const i of items) if (!cols.has(i.state.name)) cols.set(i.state.name, { ...i.state });
   const columns = sortColumns([...cols.values()]);
   const colIndex = new Map(columns.map((c, n) => [c.name, n]));
-  const boards: ProjectBoard[] = [...groupBy(items, (i) => i.project?.url ?? "")].map(([key, list]) => {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const parents = new Set(items.flatMap((i) => (i.parent ? [i.parent.id] : [])));
+  const projectOf = new Map(items.map((i) => [i.id, boardProject(i, byId, parents)]));
+  const boards: ProjectBoard[] = [...groupBy(items, (i) => projectOf.get(i.id)?.url ?? "")].map(([key, list]) => {
     const lanes: BoardLane[] = [...groupBy(list, (i) => i.milestone?.id ?? "")].map(([, ms]) => {
       const cells: QueueItem[][] = columns.map(() => []);
       for (const i of [...ms].sort((a, b) => compareIds(a.id, b.id))) cells[colIndex.get(i.state.name)!]!.push(i);
@@ -428,10 +482,31 @@ export function buildBoard(items: QueueItem[]): ProjectBoard[] {
       const [rb, ob, nb] = milestoneRank(b.milestone);
       return ra - rb || oa - ob || na.localeCompare(nb);
     });
-    return { key, project: list[0]!.project, count: list.length, columns, lanes };
+    return { key, project: projectOf.get(list[0]!.id) ?? null, count: list.length, columns, lanes };
   });
-  const rank = (b: ProjectBoard) => (b.project ? (PROJECT_ORDER[b.project.status?.type ?? ""] ?? 4) : 9);
-  return boards.sort((a, b) => rank(a) - rank(b) || (a.project?.name ?? "").localeCompare(b.project?.name ?? ""));
+  // Initiatives by name, then the boards with none; inside each, projects by status, then parent tickets, then no project.
+  const initiativeRank = (b: ProjectBoard) => (b.project?.initiative ? 0 : 1);
+  const rank = (b: ProjectBoard) =>
+    !b.project ? 99 : (b.project.kind === "parent" ? 10 : 0) + (PROJECT_ORDER[b.project.status?.type ?? ""] ?? 4);
+  return boards.sort(
+    (a, b) =>
+      initiativeRank(a) - initiativeRank(b) ||
+      (a.project?.initiative?.name ?? "").localeCompare(b.project?.initiative?.name ?? "") ||
+      rank(a) - rank(b) ||
+      (a.project?.name ?? "").localeCompare(b.project?.name ?? ""),
+  );
+}
+
+/** Boards (already in buildBoard's order) in runs by initiative; `initiative` is null for the boards with none. */
+export function groupByInitiative(boards: ProjectBoard[]): { initiative: InitiativeInfo | null; boards: ProjectBoard[] }[] {
+  const out: { initiative: InitiativeInfo | null; boards: ProjectBoard[] }[] = [];
+  for (const b of boards) {
+    const ini = b.project?.initiative ?? null;
+    const last = out[out.length - 1];
+    if (last && (last.initiative?.id ?? null) === (ini?.id ?? null)) last.boards.push(b);
+    else out.push({ initiative: ini, boards: [b] });
+  }
+  return out;
 }
 
 /** Count for the top-bar link: everything queued and assigned to me. */

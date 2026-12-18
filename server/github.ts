@@ -338,7 +338,7 @@ export class GitHub {
 }
 
 /** Search qualifier per author. The Claude GitHub app's PRs are authored by claude[bot]. */
-const AUTHOR_QUERY: Record<AuthorKey, string> = { me: "author:@me", claude: "author:app/claude" };
+const AUTHOR_QUERY: Record<AuthorKey, string> = { me: "author:@me", claude: "author:app/claude", kristi: "author:kristikvenild" };
 
 interface RawRun {
   id: number;

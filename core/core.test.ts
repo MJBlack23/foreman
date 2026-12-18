@@ -6,7 +6,7 @@ import { T0, iso, job, min, pr, run, step } from "./fixtures.ts";
 import { matchRunToPr } from "./match.ts";
 import { mergeStats, niceMax, rollingAverage } from "./stats.ts";
 import { attachedTickets, matchesQuery, parseLinkback, resolveTickets, ticketHints } from "./tickets.ts";
-import { extractSummary, formatAgo, needsReReview, reviewSummary, riskLevel, riskTone, splitLabels } from "./pr.ts";
+import { extractSummary, formatAgo, needsMe, needsReReview, reviewSummary, riskLevel, riskTone, splitLabels } from "./pr.ts";
 import { diffUnseen, planNotifications, pruneSeen } from "./seen.ts";
 import { findFailedJob, prStatus } from "./status.ts";
 import { buildMyRuns, buildPrViews, isDeployRun, pickFeatured } from "./view.ts";
@@ -549,5 +549,26 @@ describe("needsReReview", () => {
     expect(needsReReview({ ...base, labels: ["night-shift-review", "night-shift-approved"] }, now)).toBe(false);
     expect(needsReReview({ ...base, labels: [] }, now)).toBe(false);
     expect(needsReReview({ ...base, state: "closed" }, now)).toBe(false);
+  });
+});
+
+describe("needsMe", () => {
+  const old = { state: "open" as const, createdAt: iso(T0 - min(30)) };
+  it("flags risk:4 and risk:5 without human-verified, from any author", () => {
+    expect(needsMe(pr({ ...old, labels: ["risk:4"] }), T0)).toEqual(["risk"]);
+    expect(needsMe(pr({ ...old, labels: ["risk:5", "night-shift-approved"], author: "claude" }), T0)).toEqual(["risk"]);
+    expect(needsMe(pr({ ...old, labels: ["risk:5", "human-verified"] }), T0)).toEqual([]);
+    expect(needsMe(pr({ ...old, labels: ["risk:3"] }), T0)).toEqual([]);
+  });
+  it("flags claude[bot] and Kristi PRs over 10 minutes old without night-shift-approved", () => {
+    expect(needsMe(pr({ ...old, author: "claude" }), T0)).toEqual(["unapproved"]);
+    expect(needsMe(pr({ ...old, author: "kristi" }), T0)).toEqual(["unapproved"]);
+    expect(needsMe(pr({ ...old, author: "kristi", labels: ["night-shift-approved"] }), T0)).toEqual([]);
+    expect(needsMe(pr({ state: "open", author: "claude", createdAt: iso(T0 - min(5)) }), T0)).toEqual([]);
+    expect(needsMe(pr({ ...old, author: "me" }), T0)).toEqual([]);
+  });
+  it("gives both reasons, and none once closed", () => {
+    expect(needsMe(pr({ ...old, author: "claude", labels: ["risk:4"] }), T0)).toEqual(["risk", "unapproved"]);
+    expect(needsMe(pr({ ...old, state: "closed", author: "claude", labels: ["risk:4"] }), T0)).toEqual([]);
   });
 });

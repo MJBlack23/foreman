@@ -1,4 +1,4 @@
-import type { GhJob, GhPr, ReviewSummary } from "./types.ts";
+import type { AuthorKey, GhJob, GhPr, ReviewSummary } from "./types.ts";
 
 const RISK_RE = /^risk:(\d+)$/;
 
@@ -107,4 +107,31 @@ export function needsReReview(pr: Pick<GhPr, "state" | "labels" | "updatedAt">, 
     !pr.labels.includes(NIGHT_SHIFT_APPROVED_LABEL) &&
     nowMs - Date.parse(pr.updatedAt) >= RE_REVIEW_AFTER_MS
   );
+}
+
+/** Set by a person to wave a PR through review; a risky PR without it waits on me. */
+export const HUMAN_VERIFIED_LABEL = "human-verified";
+/** A bot or teammate PR gets this long for night-shift to approve it before it needs me. */
+export const NEEDS_ME_AFTER_MS = 10 * 60_000;
+/** Authors whose PRs night-shift should approve before they reach me. */
+const NIGHT_SHIFT_AUTHORS: ReadonlySet<AuthorKey> = new Set(["claude", "kristi"]);
+
+export type NeedsMeReason = "risk" | "unapproved";
+
+/**
+ * Why an open PR is waiting on me, if it is:
+ * - "risk": labelled risk:4 or risk:5 and not human-verified.
+ * - "unapproved": by claude[bot] or Kristi, not night-shift-approved, and opened over 10 minutes ago.
+ */
+export function needsMe(pr: Pick<GhPr, "state" | "labels" | "author" | "createdAt">, nowMs: number): NeedsMeReason[] {
+  if (pr.state !== "open") return [];
+  const out: NeedsMeReason[] = [];
+  if ((riskLevel(pr.labels) ?? 0) >= 4 && !pr.labels.includes(HUMAN_VERIFIED_LABEL)) out.push("risk");
+  if (
+    NIGHT_SHIFT_AUTHORS.has(pr.author) &&
+    !pr.labels.includes(NIGHT_SHIFT_APPROVED_LABEL) &&
+    nowMs - Date.parse(pr.createdAt) >= NEEDS_ME_AFTER_MS
+  )
+    out.push("unapproved");
+  return out;
 }

@@ -10,10 +10,16 @@ export interface GhReview {
   state: string;
 }
 
-/** Whose PRs to watch: mine (author:@me) and/or the Claude GitHub app (author:app/claude). */
-export type AuthorKey = "me" | "claude";
+/**
+ * Whose PRs to watch: mine (author:@me), the Claude GitHub app (author:app/claude),
+ * and Kristi's open ones. Only "me" and "claude" can be picked in the options menu;
+ * Kristi's PRs only show in the "Needs you" lane and never notify.
+ */
+export type AuthorKey = "me" | "claude" | "kristi";
 export const AUTHOR_KEYS: AuthorKey[] = ["me", "claude"];
-export const AUTHOR_LABEL: Record<AuthorKey, string> = { me: "My PRs", claude: "claude[bot]" };
+/** Authors whose open PRs are fetched only for the "Needs you" lane. */
+export const TEAMMATE_KEYS: AuthorKey[] = ["kristi"];
+export const AUTHOR_LABEL: Record<AuthorKey, string> = { me: "My PRs", claude: "claude[bot]", kristi: "Kristi" };
 
 export interface Prefs {
   authors: AuthorKey[];

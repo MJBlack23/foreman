@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { formatAgo, NIGHT_SHIFT_REVIEW_LABEL, needsReReview } from "../../core/pr.ts";
+import { formatAgo, HUMAN_VERIFIED_LABEL, NIGHT_SHIFT_APPROVED_LABEL, NIGHT_SHIFT_REVIEW_LABEL, type NeedsMeReason, needsMe, needsReReview } from "../../core/pr.ts";
 import { STATUS_LABEL } from "../../core/status.ts";
 import { matchesQuery } from "../../core/tickets.ts";
-import type { PrView, Ticket } from "../../core/types.ts";
+import { AUTHOR_KEYS, type PrView, type Ticket } from "../../core/types.ts";
 import { isBlockedState, type TicketState } from "../../core/queue.ts";
 import { Toasts, useToasts } from "./ClusterActions.tsx";
 import { PrDetails, prTone } from "./PrDetails.tsx";
@@ -161,14 +161,35 @@ export function PrTabs({
   const matching = prs.filter((p) => matchesQuery(p, query));
   const hiddenPrs = matching.filter((p) => hiddenSet.has(p.number));
   const visible = matching.filter((p) => !hiddenSet.has(p.number));
-  const open = visible.filter((p) => p.state === "open");
-  const done = visible.filter((p) => p.state === "closed");
+  // Top lane: open PRs waiting on me. Bottom lane: everything else, in the tabs.
+  const reasons = new Map(visible.map((p) => [p.number, needsMe(p, now)] as const));
+  const needsYou = visible.filter((p) => reasons.get(p.number)!.length > 0);
+  // Teammates' PRs are fetched only for the top lane.
+  const own = (p: PrView) => AUTHOR_KEYS.includes(p.author);
+  const open = visible.filter((p) => p.state === "open" && own(p) && !reasons.get(p.number)!.length);
+  const done = visible.filter((p) => p.state === "closed" && own(p));
   const anyHidden = prs.some((p) => hiddenSet.has(p.number));
   // The Hidden tab only shows while something is hidden; with nothing left in it, fall back to Open.
   const current: PrTab = tab === "hidden" && !anyHidden ? "open" : tab;
   const shown = current === "open" ? open : current === "done" ? done : hiddenPrs;
   const other = current === "open" ? done : open;
   const searching = query.trim().length > 0;
+  const card = (pr: PrView, inHidden: boolean, why: NeedsMeReason[] = []) => (
+    <PrCard
+      key={pr.number}
+      pr={pr}
+      expanded={pr.number === expanded}
+      onToggle={() => toggle(pr.number)}
+      typicalMs={typicalMs}
+      now={now}
+      ticketStates={ticketStates}
+      hidden={inHidden}
+      onHide={(hide) => void setHidden(pr.number, hide)}
+      reReviewing={reReviewing.has(pr.number)}
+      onReReview={() => void reReview(pr.number)}
+      reasons={why}
+    />
+  );
 
   return (
     <section>
@@ -200,6 +221,20 @@ export function PrTabs({
           <kbd className="search-meta">/</kbd>
         )}
       </div>
+      <section className="pr-lane needs-you" aria-label="Needs you">
+        <h2 className="pr-lane-head">
+          Needs you <span className="count">{needsYou.length}</span>
+          <span className="muted small pr-lane-hint">
+            risk:4–5 without {HUMAN_VERIFIED_LABEL}, or claude[bot] / Kristi PRs over 10 min old without {NIGHT_SHIFT_APPROVED_LABEL}
+          </span>
+        </h2>
+        {needsYou.length === 0 ? (
+          <p className="muted small pr-lane-empty">{searching ? `Nothing waiting on you matches “${query.trim()}”.` : "Nothing is waiting on you."}</p>
+        ) : (
+          <ul className="pr-list">{needsYou.map((pr) => card(pr, false, reasons.get(pr.number)))}</ul>
+        )}
+      </section>
+      <h2 className="pr-lane-head">Everything else</h2>
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={current === "open"} className={current === "open" ? "active" : ""} onClick={() => choose("open")}>
           Open <span className="count">{open.length}</span>
@@ -242,21 +277,7 @@ export function PrTabs({
         </p>
       ) : (
         <ul className="pr-list">
-          {shown.map((pr) => (
-            <PrCard
-              key={pr.number}
-              pr={pr}
-              expanded={pr.number === expanded}
-              onToggle={() => toggle(pr.number)}
-              typicalMs={typicalMs}
-              now={now}
-              ticketStates={ticketStates}
-              hidden={current === "hidden"}
-              onHide={(hide) => void setHidden(pr.number, hide)}
-              reReviewing={reReviewing.has(pr.number)}
-              onReReview={() => void reReview(pr.number)}
-            />
-          ))}
+          {shown.map((pr) => card(pr, current === "hidden"))}
         </ul>
       )}
     </section>
@@ -274,6 +295,7 @@ function PrCard({
   onHide,
   reReviewing,
   onReReview,
+  reasons,
 }: {
   pr: PrView;
   expanded: boolean;
@@ -287,6 +309,8 @@ function PrCard({
   /** A re-review request is in flight. */
   reReviewing: boolean;
   onReReview: () => void;
+  /** Why it's in "Needs you"; empty elsewhere. */
+  reasons: NeedsMeReason[];
 }) {
   return (
     <li
@@ -309,6 +333,7 @@ function PrCard({
         <span className={`pill ${pr.status}`}>{STATUS_LABEL[pr.status]}</span>
         {pr.isDraft && pr.state === "open" && <span className="pill draft">Draft</span>}
         {pr.author === "claude" && <span className="pill bot">claude[bot]</span>}
+        {pr.author === "kristi" && <span className="pill info">Kristi</span>}
         <TicketChips tickets={pr.tickets} states={ticketStates} />
         <span className="pr-num muted">#{pr.number}</span>
         {hidden ? (
@@ -352,6 +377,21 @@ function PrCard({
       <Ext className="pr-title" href={pr.htmlUrl}>
         {pr.title}
       </Ext>
+
+      {reasons.length > 0 && (
+        <div className="pr-needs">
+          {reasons.includes("risk") && (
+            <span className="pill bad" title={`High risk and no ${HUMAN_VERIFIED_LABEL} label`}>
+              risk:{pr.risk} · not human-verified
+            </span>
+          )}
+          {reasons.includes("unapproved") && (
+            <span className="pill warn" title={`Opened ${formatAgo(pr.createdAt, now)} and still no ${NIGHT_SHIFT_APPROVED_LABEL} label`}>
+              No night-shift approval
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="pr-review">
         <ReviewBadge review={pr.review} />
