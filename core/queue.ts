@@ -387,6 +387,8 @@ export interface ProjectBoard {
   key: string;
   project: ProjectInfo | null;
   count: number;
+  /** Tickets of mine in it sitting in a Blocked state: the nav pill's count, per project. */
+  blocked: number;
   columns: BoardColumn[];
   lanes: BoardLane[];
 }
@@ -482,7 +484,7 @@ export function buildBoard(items: QueueItem[]): ProjectBoard[] {
       const [rb, ob, nb] = milestoneRank(b.milestone);
       return ra - rb || oa - ob || na.localeCompare(nb);
     });
-    return { key, project: projectOf.get(list[0]!.id) ?? null, count: list.length, columns, lanes };
+    return { key, project: projectOf.get(list[0]!.id) ?? null, count: list.length, blocked: list.filter(isMineBlocked).length, columns, lanes };
   });
   // Initiatives by name, then the boards with none; inside each, projects by status, then parent tickets, then no project.
   const initiativeRank = (b: ProjectBoard) => (b.project?.initiative ? 0 : 1);

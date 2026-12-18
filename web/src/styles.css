@@ -819,6 +819,8 @@ button.tag:hover { color: var(--text); }
 .status-pick:hover { background: var(--grey-bg); }
 .status-pick.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
 .status-pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-pick-blocked { margin-left: auto; flex-shrink: 0; font-size: 12px; font-weight: 600; padding: 0 6px; line-height: 18px; border-radius: var(--r-md, 9px); background: var(--amber-bg); color: var(--amber); white-space: nowrap; }
+.status-pick-blocked + .status-pick-count { margin-left: 0; }
 .status-pick-count { margin-left: auto; font-size: 14px; color: var(--muted); font-weight: 500; }
 .status-pick-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--muted); }
 .status-pick-dot.info { background: var(--blue); }

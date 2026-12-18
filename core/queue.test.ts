@@ -261,6 +261,16 @@ describe("buildBoard", () => {
     expect(b[1]!.lanes[0]!.cells.map((c) => c.map((i) => i.id))).toEqual([["A-2"], []]);
   });
 
+  it("counts each project's blocked tickets assigned to me, as the nav pill does", () => {
+    const b = board([
+      issue("A-1", { ...started("Blocked"), project: proj("live") }),
+      issue("A-2", { ...started("Blocked"), project: proj("live"), assignee: { name: "sam", isMe: false } }),
+      issue("A-3", { ...started(), project: proj("live") }),
+      issue("A-4", started("Blocked")),
+    ]);
+    expect(b.map((p) => [p.project?.name ?? null, p.blocked])).toEqual([["live", 1], [null, 1]]);
+  });
+
   it("makes a swim lane per milestone, in Linear's order, with no-milestone last", () => {
     const p = proj("live");
     const b = board([

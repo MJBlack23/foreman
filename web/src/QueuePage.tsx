@@ -160,7 +160,7 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
         <div className="status-layout">
           <nav className="status-picker" aria-label="Projects">
             <div className="status-picker-label">Projects</div>
-            <PickButton active={current === ALL} onClick={() => setPicked(ALL)} label="All projects" count={shown.length} />
+            <PickButton active={current === ALL} onClick={() => setPicked(ALL)} label="All projects" count={shown.length} blocked={boards.reduce((n, b) => n + b.blocked, 0)} />
             {initiatives.map((g) => (
               <Fragment key={g.initiative?.id ?? "none"}>
                 {anyInitiative && (
@@ -175,6 +175,7 @@ export function QueuePage({ state, connected, now }: { state: QueueState | null;
                     onClick={() => setPicked(b.key)}
                     label={b.project?.name ?? "No project"}
                     count={b.count}
+                    blocked={b.blocked}
                     tone={b.project ? projectTone(b.project.status?.type) : "none"}
                     title={b.project ? `${b.project.kind === "parent" ? "Parent ticket" : "Project"}${b.project.status ? `: ${b.project.status.name}` : ""}` : undefined}
                   />
@@ -213,11 +214,17 @@ const projectTone = (type: string | undefined) =>
 
 const pct = (p: number | null | undefined) => (p == null ? null : Math.round(p * 100));
 
-function PickButton({ active, onClick, label, count, tone, title }: { active: boolean; onClick: () => void; label: string; count: number; tone?: string; title?: string }) {
+function PickButton({ active, onClick, label, count, blocked = 0, tone, title }: { active: boolean; onClick: () => void; label: string; count: number; blocked?: number; tone?: string; title?: string }) {
+  const blockedText = `${blocked} blocked, waiting on you`;
   return (
-    <button className={`status-pick ${active ? "active" : ""}`} onClick={onClick} aria-pressed={active} title={title}>
+    <button className={`status-pick ${active ? "active" : ""}`} onClick={onClick} aria-pressed={active} title={blocked ? [title, blockedText].filter(Boolean).join(" · ") : title}>
       {tone && <span className={`status-pick-dot ${tone}`} aria-hidden />}
       <span className="status-pick-label">{label}</span>
+      {blocked > 0 && (
+        <span className="status-pick-blocked" aria-label={blockedText}>
+          {blocked} blocked
+        </span>
+      )}
       <span className="status-pick-count">{count}</span>
     </button>
   );
